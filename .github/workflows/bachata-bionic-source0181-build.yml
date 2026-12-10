@@ -27,7 +27,7 @@ jobs:
     name: Fast Bionic/FEX source and ABI audit (no APK)
     runs-on: ubuntu-24.04
     # The full regression set includes presentation/alias mutation builds.
-    # Keep every gate; allow its measured runtime before NDK starts.
+    # Both the source preflight and Android build must pass before signing.
     timeout-minutes: 25
     steps:
       - name: Checkout Bachata sources
@@ -124,6 +124,12 @@ jobs:
           python3 bionic/source0181/test_order_readconst_pool.py --source generic-upstream
           python3 bionic/source0181/test_order_readconst_reuse.py --source generic-upstream
           python3 bionic/source0181/test_order_shader_warmup.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_page_owner.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_staging_classes.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_stall_progress.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_fence_publication.py --source generic-upstream
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I generic-upstream/src bionic/source0181/test_sotc_load_flush.cpp -o /tmp/test-sotc-load-flush
+          /tmp/test-sotc-load-flush
           python3 bionic/source0181/test_donor_appcontent.py --source generic-upstream
           python3 bionic/source0181/test_donor_sema.py --source generic-upstream
           python3 bionic/source0181/test_donor_io_cond.py --source generic-upstream
@@ -185,7 +191,6 @@ jobs:
     # Full core and P36 APK build only on explicit workflow_dispatch or
     # an intentional commit message carrying [build-apk].
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') }}
-    needs: [bionic-source-preflight]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -258,63 +263,9 @@ jobs:
           test -s generic-upstream/src/shader_recompiler/recompiler.cpp
           echo REAL_SHADPS4_0181_SOURCE_AND_BIONIC_HOST_ASSEMBLED
 
-      - name: Enforce diagnosed 0.16/0.18 C++ API contracts before NDK
+      - name: Verify reconstructed Android core API reconciliation
         run: |
           set -euo pipefail
-          python3 bionic/source0181/assert_native_api.py --source generic-upstream
-          python3 bionic/source0181/test_memory_transaction.py --source generic-upstream
-          python3 bionic/source0181/test_dmem_exact_ranges.py --source generic-upstream
-          python3 bionic/source0181/test_order_renderer_parity.py --source generic-upstream
-          python3 bionic/source0181/test_playgo_donor_contract.py --source generic-upstream
-          python3 bionic/source0181/test_donor_barrier_tree.py --source generic-upstream
-          python3 bionic/source0181/test_present_boot_ownership.py --source generic-upstream
-          python3 bionic/source0181/test_wsi_fex_guard.py --source generic-upstream
-          python3 bionic/source0181/test_fex_fault_evidence.py --source generic-upstream
-          python3 bionic/source0181/test_fex_clock_protocol.py --source generic-upstream
-          python3 bionic/source0181/test_frame_protocol.py --source generic-upstream
-          git -C generic-upstream submodule update --init --depth 1 externals/pugixml
-          python3 bionic/source0181/test_guarded_patch_groups.py --source generic-upstream
-          python3 bionic/source0181/test_donor_alu_semantics.py --source generic-upstream
-          python3 bionic/source0181/test_donor_wave64_lds.py --source generic-upstream
-          python3 bionic/source0181/test_donor_shader_inputs.py --source generic-upstream
-          python3 bionic/source0181/test_donor_early_depth.py --source generic-upstream
-          python3 bionic/source0181/test_donor_nan_clamp.py --source generic-upstream
-          python3 bionic/source0181/test_readconst_addr64.py --source generic-upstream
-          python3 bionic/source0181/test_donor_draw_pipeline.py --source generic-upstream
-          python3 bionic/source0181/test_indirect_submission_protocol.py --source generic-upstream
-          python3 bionic/source0181/test_texture_binding_memo.py --source generic-upstream
-          python3 bionic/source0181/test_texture_view_memo.py --source generic-upstream
-          python3 bionic/source0181/test_shader_stall_progress.py --source generic-upstream
-          python3 bionic/source0181/test_pending_gpu_callbacks.py --source generic-upstream
-          python3 bionic/source0181/test_pending_poll.py --source generic-upstream
-          python3 bionic/source0181/test_fios_callback_abi.py --source generic-upstream
-          python3 bionic/source0181/test_shared_io_fios_exports.py --source generic-upstream
-          python3 bionic/source0181/test_event_flag_delivery.py --source generic-upstream
-          python3 bionic/source0181/test_shared_io_dependencies.py --source generic-upstream
-          python3 bionic/source0181/test_order_render_state_memo.py --source generic-upstream
-          python3 bionic/source0181/test_order_barrier_census.py --source generic-upstream
-          python3 bionic/source0181/test_present_queue_progress.py --source generic-upstream
-          python3 bionic/source0181/test_ahb_present_protocol.py --source generic-upstream
-          python3 bionic/source0181/test_order_image_alias.py --source generic-upstream
-          python3 bionic/source0181/test_order_alias_download.py --source generic-upstream
-          python3 bionic/source0181/test_order_pass_end_reasons.py --source generic-upstream
-          python3 bionic/source0181/test_order_readconst_pool.py --source generic-upstream
-          python3 bionic/source0181/test_order_readconst_reuse.py --source generic-upstream
-          python3 bionic/source0181/test_order_shader_warmup.py --source generic-upstream
-          python3 bionic/source0181/test_sotc_page_owner.py --source generic-upstream
-          python3 bionic/source0181/test_sotc_staging_classes.py --source generic-upstream
-          python3 bionic/source0181/test_sotc_stall_progress.py --source generic-upstream
-          python3 bionic/source0181/test_sotc_fence_publication.py --source generic-upstream
-          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I generic-upstream/src bionic/source0181/test_sotc_load_flush.cpp -o /tmp/test-sotc-load-flush
-          /tmp/test-sotc-load-flush
-          python3 bionic/source0181/test_donor_appcontent.py --source generic-upstream
-          python3 bionic/source0181/test_donor_sema.py --source generic-upstream
-          python3 bionic/source0181/test_donor_io_cond.py --source generic-upstream
-          python3 bionic/source0181/test_order_prepared_sharps.py --source generic-upstream
-          python3 bionic/source0181/test_order_frame_pacing.py --source generic-upstream
-          python3 bionic/source0181/test_order_render_pass_coalescing.py --source generic-upstream
-          python3 bionic/source0181/test_surface_metadata_protocol.py --source generic-upstream
-          python3 bionic/source0181/test_donor_pipeline_key.py --source generic-upstream
           python3 - <<'PY'
           import json
           data = json.load(open("out/source0181/bionic-0181-parity.json"))
@@ -549,7 +500,7 @@ jobs:
           key: bachata-full-bionic-r30-${{ github.sha }}
 
   assemble-bionic-apk:
-    needs: full-ps4-bionic
+    needs: [bionic-source-preflight, full-ps4-bionic]
     name: Assemble and sign Bachata S4+ 0.2.7 actual source 0.18.1 Bionic APK
     runs-on: ubuntu-24.04
     timeout-minutes: 180

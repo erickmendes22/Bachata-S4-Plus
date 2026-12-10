@@ -81,6 +81,9 @@ PROGRAM = r'''
 #include "video_core/buffer_cache/bachata_copy_pool.h"
 #endif
 #include "video_core/buffer_cache/memory_tracker.h"
+#if __has_include("video_core/renderer_vulkan/bachata_staging_classes.h")
+#include "video_core/renderer_vulkan/bachata_staging_classes.h"
+#endif
 #define ASSERT(x) assert(x)
 #define ASSERT_MSG(x,...) assert(x)
 #define LOG_WARNING(...) ((void)0)
@@ -689,6 +692,8 @@ def main() -> None:
                    block(raster, "struct OrderReadConstReuseSample") + ";",
         "BOUND": bound, "SELECTION": selection,
     }
+    if "bool SotcStagingLargePow2()" in pool:
+        values["POOL"] = block(pool, "bool SotcStagingLargePow2()") + "\n" + values["POOL"]
     program = PROGRAM
     if (src / "video_core/renderer_vulkan/order_render_pass_reasons.h").exists():
         program = '#include "video_core/renderer_vulkan/order_render_pass_reasons.h"\n' + program

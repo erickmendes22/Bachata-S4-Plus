@@ -109,6 +109,8 @@ def main() -> None:
         "StagingBufferRef StagingBufferPool::RequestLarge(",
         "void StagingBufferPool::FreeDeferred(",
     ))
+    if "bool SotcStagingLargePow2()" in pool:
+        pool_methods = block(pool, "bool SotcStagingLargePow2()") + "\n" + pool_methods
     stream_methods = "\n".join(block(buffer, marker) for marker in (
         "bool StreamBuffer::PrepareMap(", "std::pair<u8*, u64> StreamBuffer::Map(",
         "void StreamBuffer::Commit(", "std::optional<u64> StreamBuffer::Reserve(",
@@ -136,6 +138,9 @@ def main() -> None:
 #include <tuple>
 #include <utility>
 #include <vector>
+#if __has_include("video_core/renderer_vulkan/bachata_staging_classes.h")
+#include "video_core/renderer_vulkan/bachata_staging_classes.h"
+#endif
 using u8=uint8_t; using u32=uint32_t; using u64=uint64_t; using VAddr=u64;
 bool forbid_allocations{};
 [[gnu::noinline]] void* operator new(std::size_t size) {
@@ -625,7 +630,7 @@ int main(int argc,char**) {
             path, exe = temp / (label + ".cpp"), temp / label
             path.write_text(text)
             command = compiler + ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror",
-                                  str(path), "-o", str(exe)]
+                                  "-I", str(src), str(path), "-o", str(exe)]
             if android:
                 command.append("-D__ANDROID__")
             subprocess.run(command, check=True)
