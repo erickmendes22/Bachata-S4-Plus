@@ -120,4 +120,6 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     fence_publication(root)
     stall_progress(root)
     load_flush(root)
+    from port_additional_title_compat import apply as apply_additional_titles
+    apply_additional_titles(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")
