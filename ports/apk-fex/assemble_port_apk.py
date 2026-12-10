@@ -20,6 +20,7 @@ PORT_FILES = {
     "libgow3cpu.so": "lib/libgow3cpu.so",
     "libgow3gpu.so": "lib/libgow3gpu.so",
     "libgow3present.so": "lib/libgow3present.so",
+    "libbachata_port_saf.so": "lib/libbachata_port_saf.so",
     "libc++_shared.so": "lib/libc++_shared.so",
 }
 EXTRA_LIBRARIES = {"libbachata_tlou_python.so", "libpython3.13.so", "libbachata_port_control.so"}
@@ -82,8 +83,8 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
         if hashlib.file_digest(stream, "sha256").hexdigest() != BASE_HASH:
             raise ValueError("Expected the exact Bachata 0.2.7 Android frontend")
     source = json.loads((stage / "assets/port-fex/tlou-source.json").read_bytes())
-    if source["cpu"] != "FEX" or source["title"] != "tlou":
-        raise ValueError("The Android stage does not contain a TLOU FEX port")
+    if source["cpu"] != "FEX" or source["title"] != "tlou" or source.get("storage") != "Bachata BSF1 SAF":
+        raise ValueError("The Android stage does not contain the TLOU FEX port with Bachata folder access")
     libraries = {name: (stage / NATIVE_ROOT / name).read_bytes()
                  for name in set(PORT_FILES) | EXTRA_LIBRARIES}
     for name, provenance_path in PORT_FILES.items():
@@ -109,6 +110,7 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
         "packageRevision": revision,
         "nativePortRevision": source["source"]["revision"],
         "cpu": "FEX",
+        "storage": source["storage"],
         "scope": "The Last of Us Remastered Android port",
         "libraries": {name: sha(data) for name, data in libraries.items()},
         "dex": {name: sha(data) for name, data in dex.items()},

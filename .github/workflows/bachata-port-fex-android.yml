@@ -3,7 +3,6 @@ on:
   push:
     branches: [work/bionic-wsi-fex-async-package-20261125]
     paths:
-      - 'ports/android-fex/**'
       - '.github/workflows/bachata-port-fex-android.yml'
   workflow_dispatch:
 permissions:

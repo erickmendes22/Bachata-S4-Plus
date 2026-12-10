@@ -3,12 +3,14 @@ package ro.cobrabm.fexdroid;
 
 import android.content.Context;
 import android.view.Surface;
+import com.bachatas4.android.bridge.ExternalDirectRuntimeBridge;
 import com.bachatas4.android.runtime.process.RuntimeProcessHandle;
 import com.bachatas4.android.runtime.process.RuntimeProcessRequest;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -21,17 +23,24 @@ import java.util.zip.ZipInputStream;
 
 /** Launches the actual TLOU port using an attached Bachata Surface. */
 public final class TlouPortSession implements RuntimeProcessHandle {
-    static { System.loadLibrary("bachata_port_control"); }
+    static {
+        System.loadLibrary("bachata_port_control");
+        System.loadLibrary("bachata_port_saf");
+    }
 
     private static final AtomicBoolean ACTIVE = new AtomicBoolean();
+    private static final String SAF_SOCKET = "--bachata-saf-socket";
+    private static final String SAF_TOKEN = "--bachata-saf-token";
     private final Process child;
     private final CountDownLatch stopped = new CountDownLatch(1);
 
     private static native long connectControl(String socket, String pad);
     private static native void reportFirstFrame(long handle);
     private static native void disconnectControl(long handle, int exitCode);
+    private static native String stageSafBoot(String socket, String token, String hint, String output);
 
-    private TlouPortSession(Process child, long control, AudioBridge audio, Path work, long initialFrames) {
+    private TlouPortSession(Process child, long control, AudioBridge audio, Path work,
+                            long initialFrames, boolean ownsBroker) {
         this.child = child;
         Thread monitor = new Thread(() -> {
             int cause = -1;
@@ -49,6 +58,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 disconnectControl(control, cause < 0 ? 1 : cause);
                 Gow3Present.stop();
                 audio.stop();
+                if (ownsBroker) ExternalDirectRuntimeBridge.close();
                 removeSessionFiles(work);
                 ACTIVE.set(false);
                 stopped.countDown();
@@ -59,13 +69,37 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     }
 
     private static Path gameDirectory(List<String> args) throws IOException {
-        int gameOption = args.indexOf("-g");
-        if (gameOption < 0 || gameOption + 1 >= args.size())
+        String gamePath = option(args, "-g");
+        if (gamePath == null)
             throw new IOException("O Bachata não forneceu o caminho do jogo.");
-        Path game = new File(args.get(gameOption + 1)).getCanonicalFile().toPath();
+        Path game = new File(gamePath).getCanonicalFile().toPath();
         if (Files.isRegularFile(game)) game = game.getParent();
         if (game == null || !Files.isRegularFile(game.resolve("eboot.bin")))
             throw new IOException("O port precisa de uma pasta local extraída com eboot.bin.");
+        return game;
+    }
+
+    private static String option(List<String> args, String key) throws IOException {
+        int index = args.indexOf(key);
+        if (index < 0) return null;
+        if (index + 1 >= args.size() || args.get(index + 1).isEmpty() || args.get(index + 1).startsWith("--"))
+            throw new IOException("Argumento de inicialização inválido " + key);
+        return args.get(index + 1);
+    }
+
+    private static Path stageGame(String socket, String token, String hint, Path work, Path state)
+            throws IOException {
+        Path staged = Files.createDirectory(work.resolve("saf-boot"));
+        String error = stageSafBoot(socket, token, hint, staged.toString());
+        if (error != null) throw new IOException(error);
+        Path game = Files.createDirectories(state.resolve("saf-input"));
+        try (var paths = Files.walk(staged)) {
+            for (Path path : paths.filter(Files::isRegularFile).toArray(Path[]::new)) {
+                Path target = game.resolve(staged.relativize(path));
+                Files.createDirectories(target.getParent());
+                Files.move(path, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
         return game;
     }
 
@@ -120,7 +154,8 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         env.put("PYTHONUNBUFFERED", "1");
         Process python = build.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log)).start();
         try {
-            if (python.waitFor() != 0) throw new IOException("O preparador do port rejeitou os arquivos do jogo.");
+            if (python.waitFor() != 0)
+                throw new IOException("O preparador do port rejeitou os arquivos do jogo. Veja o diagnóstico.");
         } catch (InterruptedException cancelled) {
             python.destroyForcibly();
             throw cancelled;
@@ -133,14 +168,35 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         AudioBridge audio = null;
         long control = 0;
         boolean presenting = false;
+        boolean ownsBroker = false;
         Path work = null;
         try {
-            Path game = gameDirectory(request.getArguments());
             Path nativeDir = new File(context.getApplicationInfo().nativeLibraryDir).toPath();
             Path state = Files.createDirectories(context.getFilesDir().toPath().resolve("tlou-fex"));
             work = Files.createTempDirectory(state, "s");
-            Path prepared = state.resolve("prepared");
             Path pad = work.resolve("pad");
+            Path root = request.getStorageRoot().toRealPath();
+            Path socket = root.resolve(request.getSocketPath()).normalize();
+            if (!socket.startsWith(root)) throw new IOException("Socket fora do diretório do Bachata.");
+            for (int attempt = 0; attempt < 21; attempt++) {
+                control = connectControl(socket.toString(), pad.toString());
+                if (control != 0) break;
+                if (attempt < 20) Thread.sleep(50);
+            }
+            if (control == 0) throw new IOException("Falha na conexão entre o port e o Bachata.");
+
+            File override = request.getOverrideRoot().toFile();
+            List<String> requested = request.getArguments();
+            List<String> launchArgs = ExternalDirectRuntimeBridge.nativeArguments(requested, override);
+            ownsBroker = !requested.contains(SAF_SOCKET) && launchArgs.contains(SAF_SOCKET);
+            String safSocket = option(launchArgs, SAF_SOCKET);
+            String safToken = option(launchArgs, SAF_TOKEN);
+            if ((safSocket == null) != (safToken == null))
+                throw new IOException("Conexão incompleta com a pasta autorizada do Bachata.");
+            String safRoot = override.getName();
+            Path game = safSocket == null ? gameDirectory(launchArgs) :
+                    stageGame(safSocket, safToken, safRoot, work, state);
+            Path prepared = state.resolve(safSocket == null ? "prepared" : "prepared-saf");
             Path present = work.resolve("p");
             Path fifo = work.resolve("pcm");
             File log = request.getOutputPath().toFile();
@@ -154,12 +210,6 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             String status = Gow3Present.startForPort(surface, present.toString());
             presenting = true;
             if (!"present running".equals(status)) throw new IOException(status);
-
-            Path root = request.getStorageRoot().toRealPath();
-            Path socket = root.resolve(request.getSocketPath()).normalize();
-            if (!socket.startsWith(root)) throw new IOException("Socket fora do diretório do Bachata.");
-            control = connectControl(socket.toString(), pad.toString());
-            if (control == 0) throw new IOException("Falha na conexão entre o port e o Bachata.");
 
             List<String> args = new ArrayList<>(List.of(
                     nativeDir.resolve("libbachata_tlou_probe.so").toString(),
@@ -188,6 +238,14 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             env.put("GOW3_PRESENT_SOCKET", present.toString());
             env.put("GOW3_GPU_USER_DIR", state.toString());
             env.put("TMPDIR", work.toString());
+            env.remove("BACHATA_PORT_SAF_SOCKET");
+            env.remove("BACHATA_PORT_SAF_TOKEN");
+            env.remove("BACHATA_PORT_SAF_ROOT");
+            if (safSocket != null) {
+                env.put("BACHATA_PORT_SAF_SOCKET", safSocket);
+                env.put("BACHATA_PORT_SAF_TOKEN", safToken);
+                env.put("BACHATA_PORT_SAF_ROOT", safRoot);
+            }
             env.put("XDG_RUNTIME_DIR", work.toString());
             env.put("HOME", state.toString());
             String driverDirectory = request.getEnvironment().get("BACHATA_VULKAN_DRIVER_DIR");
@@ -198,15 +256,17 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 env.put("GOW3_VULKAN_DRIVER", driver.toString());
             }
             long initialFrames = Gow3Present.framesIfLoaded();
-            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames);
+            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames, ownsBroker);
         } catch (IOException | RuntimeException | InterruptedException problem) {
             if (problem instanceof InterruptedException) Thread.currentThread().interrupt();
             if (control != 0) disconnectControl(control, 1);
             if (presenting) Gow3Present.stop();
             if (audio != null) audio.stop();
+            if (ownsBroker) ExternalDirectRuntimeBridge.close();
             removeSessionFiles(work);
             ACTIVE.set(false);
-            throw new IllegalStateException("Falha ao iniciar o port FEX de The Last of Us", problem);
+            throw new IllegalStateException("Falha ao iniciar o port FEX de The Last of Us. "
+                    + problem.getMessage(), problem);
         }
     }
 

@@ -46,6 +46,7 @@ ABI_STUBS = {
         public abstract java.util.List<String> getArguments();
         public abstract java.util.Map<String, String> getEnvironment();
         public abstract java.nio.file.Path getOutputPath();
+        public abstract java.nio.file.Path getOverrideRoot();
         public abstract java.nio.file.Path getStorageRoot();
         public abstract String getSocketPath();
     }""",
@@ -72,9 +73,18 @@ def build_java(port: Path, android_jar: Path, d8: Path, output: Path) -> None:
             (api / (name + ".java")).write_text(
                 "package com.bachatas4.android.runtime.process;\n" + stub + "\n", encoding="utf-8"
             )
+        bridge = api.parent.parent / "bridge" / "ExternalDirectRuntimeBridge.java"
+        bridge.parent.mkdir()
+        bridge.write_text("""package com.bachatas4.android.bridge;
+public final class ExternalDirectRuntimeBridge {
+    public static native java.util.List<String> nativeArguments(
+            java.util.List<String> args, java.io.File root);
+    public static native void close();
+}
+""", encoding="utf-8")
         api_classes = work / "api-classes"
         subprocess.run(["javac", "--release", "11", "-d", str(api_classes),
-                        *map(str, api.glob("*.java"))], check=True)
+                        *map(str, api.glob("*.java")), str(bridge)], check=True)
         presenter = (original / "Gow3Present.java").read_text(encoding="utf-8")
         marker = "    private static SurfaceHolder.Callback callback;"
         if presenter.count(marker) != 1:

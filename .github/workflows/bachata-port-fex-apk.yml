@@ -4,6 +4,7 @@ on:
     branches: [work/bionic-wsi-fex-async-package-20261125]
     paths:
       - 'ports/apk-fex/**'
+      - 'ports/android-fex/**'
       - '.github/workflows/bachata-port-fex-apk.yml'
   workflow_dispatch:
 permissions:
@@ -16,6 +17,8 @@ jobs:
     env:
       BRIDGE_RUN: '48566205574'
       BRIDGE_REVISION: 520c44b4abbaf8d89eeef933775c653af87aac87
+      TLOU_JOBS: '2'
+      TLOU_CPU_BACKEND: fex
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -24,7 +27,28 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'build-tools;36.0.0'
+          packages: 'platforms;android-35 build-tools;36.0.0 ndk;29.0.14206865'
+      - name: Read the pinned TLOU source revision
+        id: source
+        run: |
+          jq -r '.tlou | "repository=\(.repository)\nrevision=\(.revision)"' \
+            bionic/port-fex/source-pins.json >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          ref: ${{ steps.source.outputs.revision }}
+          path: out/tlou
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            out/tlou/.local-deps/android/bionic-prefix
+            out/tlou/.local-deps/android/bionic-src
+            out/tlou/.local-deps/android/bionic-build
+            out/tlou/.local-deps/FEX
+            ~/.cache/ccache
+          key: bachata-tlou-port-fex-r29-${{ runner.os }}-${{ hashFiles('out/tlou/android/bionic/build_deps.sh', 'out/tlou/android/bionic/build_fex.sh', 'bionic/port-fex/source-pins.json') }}
       - name: Build the Bachata frontend entry point for the port
         run: |
           set -euo pipefail
@@ -58,6 +82,33 @@ jobs:
           path: out/port-apk/stage
           run-id: ${{ env.BRIDGE_RUN }}
           github-token: ${{ github.token }}
+      - name: Build the port's Android folder access and reconnect it to the Bachata launcher
+        run: |
+          set -euo pipefail
+          work="$PWD/out/tlou/out/android-bionic"
+          stage="$PWD/out/port-apk/stage"
+          export TLOU_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          llvm="$TLOU_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          saf="$PWD/ports/android-fex/saf"
+          python3 "$saf/stage_saf.py" prepare out/tlou "$stage"
+          "$llvm/aarch64-linux-android30-clang++" -std=c++20 -O2 -Wall -Wextra -Werror -shared -fPIC \
+            -I"$work/saf-build" -Wl,-soname,libbachata_port_saf.so -Wl,--no-undefined \
+            "$saf/tlou_saf.cpp" "$saf/saf_jni.cpp" "$work"/saf-build/*.cpp \
+            -lc++_shared -o "$work/lib/libbachata_port_saf.so"
+          (
+            cd out/tlou
+            if [[ ! -s .local-deps/android/bionic-prefix/lib/libavcodec.a ]]; then
+              bash android/bionic/build_deps.sh
+            fi
+            bash android/bionic/build_runtime.sh --link-only
+            python3 android/bionic/verify_bionic.py --ndk "$TLOU_NDK"
+          )
+          "$llvm/llvm-readelf" -d "$work/bin/gow3-probe" > "$work/runtime-needed.txt"
+          grep -F 'Shared library: [libbachata_port_saf.so]' "$work/runtime-needed.txt"
+          python3 ports/android-fex/stage_frontend.py compile --port out/tlou \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --d8 "$ANDROID_HOME/build-tools/36.0.0/d8" --out "$stage/dex"
+          python3 "$saf/stage_saf.py" finish out/tlou "$stage"
       - name: Assemble actual source-built TLOU runtime without other game cores
         run: |
           set -euo pipefail
@@ -84,7 +135,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX.apk
+          name=Bachata-Plus-TLOU-Port-FEX-SAF.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -92,9 +143,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-integration
+          name: Bachata-Plus-TLOU-Port-FEX-SAF
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error

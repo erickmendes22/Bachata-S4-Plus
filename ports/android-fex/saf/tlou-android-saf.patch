@@ -1,0 +1,165 @@
+--- a/android/bionic/build_runtime.sh
++++ b/android/bionic/build_runtime.sh
+@@ -51,7 +51,7 @@
+ "$cc" "${objects[@]}" "$out/libatrac9.a" \
+   "$prefix/lib/libavformat.a" "$prefix/lib/libavcodec.a" "$prefix/lib/libswscale.a" \
+   "$prefix/lib/libswresample.a" "$prefix/lib/libavutil.a" \
+-  -L "$out/lib" -lgow3gpu -lgow3cpu -lc++_shared -lvulkan -lm -ldl -llog -pthread \
++  -L "$out/lib" -lgow3gpu -lgow3cpu -lbachata_port_saf -lc++_shared -lvulkan -lm -ldl -llog -pthread \
+   -Wl,--exclude-libs,libavcodec.a:libavformat.a:libavutil.a:libswscale.a:libswresample.a \
+   -rdynamic -pie -Wl,-rpath,'$ORIGIN/../lib' -o "$out/bin/gow3-probe"
+ "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -fPIC -shared \
+--- a/android/bionic/verify_bionic.py
++++ b/android/bionic/verify_bionic.py
+@@ -16,10 +16,11 @@
+     llvm = args.ndk/'toolchains/llvm/prebuilt/linux-x86_64'
+     system = llvm/f'sysroot/usr/lib/aarch64-linux-android/{args.api}'
+     allowed = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libandroid.so', 'libnativewindow.so',
+-               'libc++_shared.so', 'libgow3cpu.so', 'libgow3gpu.so', 'libpython3.13.so', 'libz.so', 'libvulkan.so'}
++               'libc++_shared.so', 'libbachata_port_saf.so', 'libgow3cpu.so', 'libgow3gpu.so', 'libpython3.13.so', 'libz.so', 'libvulkan.so'}
+     files = [args.root/'bin/gow3-probe',
+              args.root/'lib/libgow3cpu.so', args.root/'lib/libgow3gpu.so',
+-             args.root/'lib/libgow3present.so', args.root/'lib/libc++_shared.so']
++             args.root/'lib/libgow3present.so', args.root/'lib/libc++_shared.so',
++             args.root/'lib/libbachata_port_saf.so']
+     for f in files:
+         if not f.is_file() or f.stat().st_size == 0:
+             raise SystemExit(f'Missing native TLOU ARM64 artifact: {f}')
+--- a/gow3_pc/src/runtime_file.c
++++ b/gow3_pc/src/runtime_file.c
+@@ -17,6 +17,7 @@
+ #include <pthread.h>
+ #include <unistd.h>
+ #include <sys/stat.h>
++#include "tlou_saf.h"
+ #ifndef _WIN32
+ #include <sys/statvfs.h>
+ #endif
+@@ -83,6 +84,10 @@
+ static char user_root[512]="user";
+ const char *runtime_file_user_dir(void) { return user_root; }
+ void runtime_file_configure(const char *app0,const char *user) {
++    if (tlou_saf_configure_from_env()) {
++        fputs("TLOU: could not connect to the selected Bachata game folder\n",stderr);
++        exit(1);
++    }
+     char path[600];
+     snprintf(user_root,sizeof(user_root),"%s",user);
+     runtime_file_mount("/app0",app0);
+@@ -353,6 +358,32 @@
+     return (!strncmp(p,"/app0",5) && (!p[5] || p[5]=='/')) ||
+            (!strncmp(p,"/hostapp",8) && (!p[8] || p[8]=='/'));
+ }
++typedef struct { Listing *listing; size_t capacity, bytes, capacity_names; } SafListing;
++
++static void append_saf_entry(void *userdata,const char *name,int directory) {
++    SafListing *state=userdata;
++    Listing *l=state->listing;
++    size_t bytes=strlen(name)+1;
++    if (l->count==state->capacity) {
++        state->capacity=state->capacity ? state->capacity*2 : 64;
++        l->offsets=realloc(l->offsets,state->capacity*sizeof(size_t));
++        l->types=realloc(l->types,state->capacity);
++    }
++    if (state->bytes+bytes>state->capacity_names) {
++        state->capacity_names=(state->bytes+bytes)*2;
++        l->names=realloc(l->names,state->capacity_names);
++    }
++    if (!l->offsets || !l->types || !l->names) {
++        fputs("Out of memory listing directory\n",stderr);
++        exit(1);
++    }
++    memcpy(l->names+state->bytes,name,bytes);
++    l->offsets[l->count]=state->bytes;
++    l->types[l->count]=directory ? DT_DIR : DT_REG;
++    ++l->count;
++    state->bytes+=bytes;
++}
++
+ /* All operations return >=0 or -(host errno); wrappers adapt the convention. */
+ static int64_t do_open(const char *guest,int flags,int mode) {
+     if (game_path(guest) && (flags & (3|0x8|0x200|0x400|0x800))) return -EROFS;
+@@ -384,15 +415,32 @@
+         if (host_fstat(host,&s)) memset(&s,0,sizeof(s));
+     }
+ #else
+-    int host=open(path,host_flags(flags),mode ? mode : 0644);
+-    if (host<0) {
+-        e=errno;
+-        if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
+-        return -e;
+-    }
+-    struct stat s;
++    struct stat s={0};
+     Listing *dir=NULL;
+-    if (!fstat(host,&s) && S_ISDIR(s.st_mode) && (dir=list_directory(path))) merge_layers(guest,path,dir);
++    int host=-1;
++    if (game_path(guest) && tlou_saf_enabled()) {
++        e=tlou_saf_stat(guest,&s);
++        if (e) return e;
++        if (S_ISDIR(s.st_mode)) {
++            dir=calloc(1,sizeof(*dir));
++            if (!dir) return -ENOMEM;
++            SafListing entries={.listing=dir};
++            e=tlou_saf_list(guest,append_saf_entry,&entries);
++            if (e) { free_listing(dir); return e; }
++        } else {
++            if (flags&0x20000) return -ENOTDIR;
++            host=tlou_saf_open(guest);
++            if (host<0) return host;
++        }
++    } else {
++        host=open(path,host_flags(flags),mode ? mode : 0644);
++        if (host<0) {
++            e=errno;
++            if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
++            return -e;
++        }
++        if (!fstat(host,&s) && S_ISDIR(s.st_mode) && (dir=list_directory(path))) merge_layers(guest,path,dir);
++    }
+ #endif
+     pthread_mutex_lock(&lock);
+     int fd=-1;
+@@ -555,7 +603,14 @@
+         convert_stat(&s,out); return 0;
+     }
+ #else
+-    if (h<0) return -EBADF;
++    if (h<0) {
++        File *f=get(fd);
++        if (!f || !f->dir || !tlou_saf_enabled()) return -EBADF;
++        if (!out) return -EFAULT;
++        int error=tlou_saf_stat(f->path,&s);
++        if (error) return error;
++        convert_stat(&s,out); return 0;
++    }
+ #endif
+     if (!out) return -EFAULT;
+     if (host_fstat(h,&s)) return -errno;
+@@ -568,7 +623,8 @@
+     int traced=audio_trace() && guest && (strstr(guest,"sound/") || strstr(guest,"sound1/"));
+     if (e) { if (traced) printf("Audio trace: stat(%s) failed: path translation errno %d\n",guest,e); return -e; }
+     if (!out) return -EFAULT;
+-    if (host_stat(path,&s)) { e=errno; if (traced) printf("Audio trace: stat(%s) failed, errno %d\n",guest,e); return -e; }
++    e=game_path(guest) && tlou_saf_enabled() ? tlou_saf_stat(guest,&s) : (host_stat(path,&s) ? -errno : 0);
++    if (e) { if (traced) printf("Audio trace: stat(%s) failed, errno %d\n",guest,-e); return e; }
+     if (traced) printf("Audio trace: stat(%s) -> %lld bytes\n",guest,(long long)s.st_size);
+     convert_stat(&s,out); return 0;
+ }
+@@ -655,7 +711,15 @@
+ #ifdef _WIN32
+     int r=access(path,mode&6) ? -errno : 0; /* X_OK is invalid for the CRT */
+ #else
+-    int r=access(path,mode&7) ? -errno : 0;
++    int r;
++    if (game_path(guest) && tlou_saf_enabled()) {
++        struct stat s;
++        r=tlou_saf_stat(guest,&s);
++        if (!r && (mode&W_OK)) r=-EACCES;
++        if (!r && (mode&X_OK) && !S_ISDIR(s.st_mode)) r=-EACCES;
++    } else {
++        r=access(path,mode&7) ? -errno : 0;
++    }
+ #endif
+     if (traced) printf("Audio trace: access(%s, %d) -> %d\n",guest,mode,r);
+     return r;
