@@ -95,7 +95,7 @@ public final class ExternalDirectRuntimeBridge {
         subprocess.run(["javac", "--release", "11", "-classpath", f"{android_jar}:{api_classes}",
                         "-d", str(classes), str(adapted), str(original / "AudioBridge.java"),
                         str(original / "TlouApp0Assets.java"),
-                        str(HERE / "java" / PACKAGE / "TlouPortSession.java")], check=True)
+                        *map(str, sorted((HERE / "java" / PACKAGE).glob("*.java")))], check=True)
         jar = work / "bachata-port.jar"
         subprocess.run(["jar", "cf", str(jar), "-C", str(classes), "."], check=True)
         output.mkdir(parents=True, exist_ok=True)

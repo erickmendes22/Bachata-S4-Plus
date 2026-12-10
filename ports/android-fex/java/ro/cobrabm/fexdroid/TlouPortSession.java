@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -175,15 +176,16 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             Path state = Files.createDirectories(context.getFilesDir().toPath().resolve("tlou-fex"));
             work = Files.createTempDirectory(state, "s");
             Path pad = work.resolve("pad");
-            Path root = request.getStorageRoot().toRealPath();
-            Path socket = root.resolve(request.getSocketPath()).normalize();
-            if (!socket.startsWith(root)) throw new IOException("Socket fora do diretório do Bachata.");
+            Path socket = BachataControlSocket.resolve(request.getStorageRoot(), request.getSocketPath());
             for (int attempt = 0; attempt < 21; attempt++) {
                 control = connectControl(socket.toString(), pad.toString());
                 if (control != 0) break;
                 if (attempt < 20) Thread.sleep(50);
             }
             if (control == 0) throw new IOException("Falha na conexão entre o port e o Bachata.");
+            Path output = request.getOutputPath();
+            Files.writeString(output, "BACHATA_PORT_CONTROL connected\n", StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
 
             File override = request.getOverrideRoot().toFile();
             List<String> requested = request.getArguments();
@@ -196,10 +198,12 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             String safRoot = override.getName();
             Path game = safSocket == null ? gameDirectory(launchArgs) :
                     stageGame(safSocket, safToken, safRoot, work, state);
+            Files.writeString(output, safSocket == null ? "BACHATA_PORT_CONTENT local\n" :
+                    "BACHATA_PORT_CONTENT SAF boot-files-ready\n", StandardOpenOption.APPEND);
             Path prepared = state.resolve(safSocket == null ? "prepared" : "prepared-saf");
             Path present = work.resolve("p");
             Path fifo = work.resolve("pcm");
-            File log = request.getOutputPath().toFile();
+            File log = output.toFile();
             Path tools = installTools(context, work, state);
             prepare(nativeDir, tools, game, prepared, log);
             Path app0 = prepared.resolve("tlou-view");

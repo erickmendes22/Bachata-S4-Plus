@@ -25,6 +25,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Exercise the Bachata control socket with an Android-style directory alias
+        run: |
+          set -euo pipefail
+          test_dir="$(mktemp -d)"
+          sources=ports/android-fex
+          javac -d "$test_dir" "$sources/java/ro/cobrabm/fexdroid/BachataControlSocket.java" \
+            "$sources/BachataControlSocketTest.java"
+          java -cp "$test_dir" ro.cobrabm.fexdroid.BachataControlSocketTest "$test_dir"
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;36.0.0 ndk;29.0.14206865'
@@ -135,7 +143,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX-SAF.apk
+          name=Bachata-Plus-TLOU-Port-FEX-SAF-Conexao.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -143,9 +151,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Conexao
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Conexao.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error
