@@ -315,7 +315,7 @@ jobs:
           echo '35c6fad39430e54aba561877953323e03b322a589a44442931317450e0b952d8  out/apk/Bachata-S4-Plus-v0.2.7-base.apk' | sha256sum -c -
 
 
-      - name: Integrate Bionic loading and current performance catalogue in the frontend
+      - name: Integrate FEX launch policy, Bionic loading and the performance catalogue
         shell: bash
         run: |
           set -euo pipefail
@@ -325,14 +325,17 @@ jobs:
           java -Xmx5G -jar out/apk/apktool-2.12.1.jar d -f -r \
             out/apk/Bachata-S4-Plus-v0.2.7-base.apk -o out/apk/decoded > out/apk/apktool-decompile.log 2>&1 || { cat out/apk/apktool-decompile.log; exit 1; }
           python3 bionic/apk/patch_frontend.py out/apk/decoded
+          python3 bionic/apk/patch_fex_backend.py out/apk/decoded
           python3 bionic/apk/patch_order_catalog_frontend.py out/apk/decoded
           java -Xmx5G -jar out/apk/apktool-2.12.1.jar b out/apk/decoded \
             -o out/apk/recompiled-smali.apk > out/apk/apktool-rebuild.log 2>&1 || { cat out/apk/apktool-rebuild.log; exit 1; }
+          unzip -p out/apk/recompiled-smali.apk classes2.dex > out/apk/classes2-fex-launch.dex
           unzip -p out/apk/recompiled-smali.apk classes4.dex > out/apk/classes4-order-catalog.dex
           unzip -p out/apk/recompiled-smali.apk classes8.dex > out/apk/classes8-bionic.dex
+          test -s out/apk/classes2-fex-launch.dex
           test -s out/apk/classes4-order-catalog.dex
           test -s out/apk/classes8-bionic.dex
-          echo "Bionic loader and patch selector DEX prepared"
+          echo "FEX launch policy, Bionic loader and patch selector DEX prepared"
 
       - name: Compile selection migration helper for the original minimum Android API
         shell: bash
@@ -408,6 +411,8 @@ jobs:
             --base out/apk/Bachata-S4-Plus-v0.2.7-base.apk \
             --stage out/bionic/stage \
             --output out/apk/Bachata-S4Plus-Bionic-unsigned.apk \
+            --fex-launch-dex out/apk/classes2-fex-launch.dex \
+            --package-revision "$GITHUB_SHA" \
             --patched-classes8 out/apk/classes8-bionic.dex \
             --patched-classes4 out/apk/classes4-order-catalog.dex \
             --catalogue-helper-dex out/apk/order-catalog-dex/classes.dex \

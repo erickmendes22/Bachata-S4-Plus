@@ -22,6 +22,7 @@ from compact_runtime import (
 )
 from order102_patch_catalog import CATALOG_VERSION, catalogue_identity, runtime_updates
 from core_pins import read_pins, require_revision
+from patch_fex_backend import RESOLVER
 
 EXPECTED_BASE_SHA256 = "35c6fad39430e54aba561877953323e03b322a589a44442931317450e0b952d8"
 BASE_RELEASE = "0.2.7"
@@ -75,6 +76,10 @@ def main() -> None:
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--package-revision",
+                        help="Git revision of the Android packaging workflow")
+    parser.add_argument("--fex-launch-dex", type=Path,
+                        help="classes2.dex with the FEX launch policy applied")
     parser.add_argument("--patched-classes8", type=Path, required=True,
                         help="Native bridge loading and current patch catalogue preparation")
     parser.add_argument("--patched-classes4", type=Path, required=True,
@@ -82,6 +87,8 @@ def main() -> None:
     parser.add_argument("--catalogue-helper-dex", type=Path, required=True,
                         help="Selection migration helper, including all inner classes")
     args = parser.parse_args()
+    if args.fex_launch_dex and not re.fullmatch(r"[0-9a-f]{40}", args.package_revision or ""):
+        die("FEX launch policy requires a full package revision")
     pins = read_pins()
     sotc_revision = pins["sotc_revision"]
     if args.revision != pins["revision"]:
@@ -158,13 +165,16 @@ def main() -> None:
         "classes8.dex": args.patched_classes8,
         HELPER_DEX: args.catalogue_helper_dex,
     }
+    if args.fex_launch_dex:
+        patched_dex_files["classes2.dex"] = args.fex_launch_dex
     helper_descriptor = b"Lcom/bachatas4/android/patches/OrderPatchCatalog;"
     for dex_name, dex_file in patched_dex_files.items():
         patched_dex = dex_file.read_bytes()
         if not patched_dex.startswith(b"dex\n") or len(patched_dex) < 1024:
             die(f"Patched {dex_name} is invalid")
-        if helper_descriptor not in patched_dex:
-            die(f"Current catalogue preparation missing from {dex_name}")
+        expected_descriptor = RESOLVER.encode("ascii") if dex_name == "classes2.dex" else helper_descriptor
+        if expected_descriptor not in patched_dex:
+            die(f"Required frontend class missing from {dex_name}: {expected_descriptor!r}")
         if dex_name == "classes8.dex" and (
                 b"bachata_bionic_core" not in patched_dex or b"bachata_sotc_core" not in patched_dex):
             die("Rebuilt classes8.dex does not register the real Bionic core JNI library")
@@ -203,7 +213,9 @@ def main() -> None:
                 "baseRelease": BASE_RELEASE,
                 "baseSha256": EXPECTED_BASE_SHA256,
                 "revision": args.revision,
+                "packageRevision": args.package_revision or args.revision,
                 "backend": "generic-shadps4-fex-android-bionic",
+                "guestBackendPolicy": "fex" if args.fex_launch_dex else "profile",
                 "nativeCoreSha256": core_sha,
                 "runtimeVersion": runtime_version,
                 "runtimeExtractionIdentity": "native-core-sha256+bundled-patch-catalog-sha256",
@@ -271,6 +283,7 @@ def main() -> None:
         build_identity = json.loads(result.read("assets/bachata-bionic-build.json"))
         if (build_identity.get("runtimeVersion") != runtime_version or
                 build_identity.get("nativeCoreSha256") != core_sha or
+                build_identity.get("packageRevision") != (args.package_revision or args.revision) or
                 build_identity.get("nativeCoreRevisionMarker") != revision_marker):
             die("APK build provenance and runtime installation identity disagree")
         packaged_sotc = result.read(NATIVE_DIR + SOTC_CORE)
