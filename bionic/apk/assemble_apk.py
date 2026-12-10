@@ -13,15 +13,14 @@ import io
 import hashlib
 import json
 import re
-import sys
 import zipfile
 from pathlib import Path
 
 from compact_runtime import (
-    compact_runtime, runtime_identity, GLIBC_DROP, GLIBC_KEEP, RUNTIME_ZIP, RUNTIME_MANIFEST,
+    compact_runtime, runtime_identity, GLIBC_CORES, RUNTIME_ZIP, RUNTIME_MANIFEST,
 )
-from order102_patch_catalog import CATALOG_VERSION, catalogue_identity, runtime_updates
-from core_pins import read_pins, require_revision
+from order102_patch_catalog import catalogue_identity
+from unified_catalogs import update_catalogs
 from patch_fex_backend import RESOLVER
 
 EXPECTED_BASE_SHA256 = "35c6fad39430e54aba561877953323e03b322a589a44442931317450e0b952d8"
@@ -30,7 +29,8 @@ HELPER_DEX = "classes16.dex"
 BASE_DEX_NAMES = frozenset({"classes.dex", *(f"classes{n}.dex" for n in range(2, 16))})
 NATIVE_DIR = "lib/arm64-v8a/"
 NATIVE_MANIFEST = "assets/runtime/native-runtime.json"
-SOTC_CORE = "libbachata_sotc_core.so"
+OLD_CORES = {"libbachata_sotc_core.so", "libgow3cpu.so", "libgow3gpu.so",
+             "libgow3present.so", "libbachata_tlou_probe.so", "libbachata_release_legacy.so"}
 
 REQUIRED_LIBRARIES = {"libbachata_native_runtime.so", "libbachata_bionic_core.so"}
 CRITICAL_PRESERVED = {
@@ -60,6 +60,8 @@ def validate_base_dex_layout(original: zipfile.ZipFile) -> None:
 def write_apk_entries(original: zipfile.ZipFile, output: zipfile.ZipFile,
                       changed: dict[str, bytes]) -> None:
     for info in original.infolist():
+        if info.filename in {NATIVE_DIR + name for name in OLD_CORES}:
+            continue
         if info.filename in changed:
             data = changed.pop(info.filename)
         else:
@@ -86,14 +88,11 @@ def main() -> None:
                         help="Patch selector installing the current verified runtime")
     parser.add_argument("--catalogue-helper-dex", type=Path, required=True,
                         help="Selection migration helper, including all inner classes")
+    parser.add_argument("--tlou-source", type=Path, required=True)
+    parser.add_argument("--iss-catalog", type=Path, required=True)
     args = parser.parse_args()
-    if args.fex_launch_dex and not re.fullmatch(r"[0-9a-f]{40}", args.package_revision or ""):
-        die("FEX launch policy requires a full package revision")
-    pins = read_pins()
-    sotc_revision = pins["sotc_revision"]
-    if args.revision != pins["revision"]:
-        die(f"Requested main core is not the validated revision: {args.revision}")
-
+    if args.package_revision != args.revision or not re.fullmatch(r"[0-9a-f]{40}", args.revision):
+        die("The unified APK requires a core compiled from this same build revision")
     base_bytes_sha256 = hashlib.file_digest(args.base.open("rb"), "sha256").hexdigest()
     if base_bytes_sha256 != EXPECTED_BASE_SHA256:
         die(f"Base 0.2.7 SHA256 mismatch: {base_bytes_sha256}")
@@ -108,8 +107,8 @@ def main() -> None:
     for name in staged:
         if not re.fullmatch(r"lib[A-Za-z0-9_+.-]+\.so", name):
             die(f"Android PackageManager will not extract this ELF name: {name}")
-    if "libbachata_release_legacy.so" in staged:
-        die("Legacy fallback would disguise a failure of the new Bionic core")
+    if OLD_CORES & staged.keys():
+        die("The native stage contains an additional emulation core")
 
     # Reject the old pinned native artifact even when the JNI adapter or DEX is
     # new. That artifact does NOT include the Android managed-path bootstrap
@@ -131,7 +130,7 @@ def main() -> None:
     # extracted root and old GUEST_RUNTIME_BUILD name.
     with zipfile.ZipFile(args.base) as original:
         validate_base_dex_layout(original)
-        catalogue_updates = runtime_updates(original)
+        catalogue_updates, removed = update_catalogs(original, args.tlou_source, args.iss_catalog)
     runtime_version = runtime_identity(core_sha, catalogue_updates)
     parity_marker = "BACHATA_CORE_PARITY=20261123-SRT4-GPUPAGE1-CTYPE3-CE1-OWNEDCB-FIBER1-RUNTIME1-RELEASEFIOS2-SAFDIRECT2-GPUCLAMP1-BUDGET1-RCSNAP1-IFILE1-FIOSERR1"
     revision_marker = f"BACHATA_CORE_REVISION={core_source_revision}"
@@ -141,21 +140,6 @@ def main() -> None:
                    parity_marker.encode("ascii"), revision_marker.encode("ascii")):
         if marker not in core_binary:
             die(f"Compiled native core is missing required current-build integration: {marker!r}")
-
-    # The explicitly selected SotC core is the revised dedicated Bionic
-    # binary, not a generic legacy fallback. Its actual SHA is part of the APK provenance.
-    sotc = staged.get(SOTC_CORE)
-    if sotc is None:
-        die(f"Missing dedicated SotC core file: {SOTC_CORE}")
-    sotc_raw = sotc.read_bytes()
-    try:
-        require_revision(sotc_raw, sotc_revision, "Dedicated SotC core")
-    except ValueError as error:
-        die(str(error))
-    sotc_sha = sha256(sotc_raw)
-    if b"BACHATA_PATCH_GROUP_APPLIED" not in sotc_raw:
-        die("SotC core lacks the shared guarded patch group contract")
-    del sotc_raw
 
     # Preserve the 0.2.7 frontend; replace the two reviewed integration DEX,
     # add the isolated selection helper, and install the verified catalogue.
@@ -176,7 +160,7 @@ def main() -> None:
         if expected_descriptor not in patched_dex:
             die(f"Required frontend class missing from {dex_name}: {expected_descriptor!r}")
         if dex_name == "classes8.dex" and (
-                b"bachata_bionic_core" not in patched_dex or b"bachata_sotc_core" not in patched_dex):
+                b"bachata_bionic_core" not in patched_dex or b"bachata_sotc_core" in patched_dex):
             die("Rebuilt classes8.dex does not register the real Bionic core JNI library")
         changed[dex_name] = patched_dex
     with zipfile.ZipFile(args.base) as original:
@@ -186,7 +170,7 @@ def main() -> None:
         compact_zip, compact_manifest = compact_runtime(
             original, runtime_version=runtime_version,
             core_revision=core_source_revision, core_sha256=core_sha,
-            extra_updates=catalogue_updates)
+            extra_updates=catalogue_updates, removed_patches=frozenset(removed), native_only=True)
         changed[RUNTIME_ZIP] = compact_zip
         changed[RUNTIME_MANIFEST] = compact_manifest
         original_manifest = json.loads(original.read(NATIVE_MANIFEST))
@@ -195,9 +179,10 @@ def main() -> None:
         files = original_manifest.get("files")
         if not isinstance(files, list):
             die("Invalid native runtime manifest file list")
-        # Preserve the existing schema, add explicit integrity entry for the selected core.
-        if not any(item.get("name")==SOTC_CORE for item in files):
-            files.append({"name":SOTC_CORE,"size":sotc.stat().st_size,"sha256":sotc_sha})
+        files = [item for item in files if item.get("name") not in OLD_CORES]
+        original_manifest["files"] = files
+        listed = {item["name"] for item in files}
+        files.extend({"name": name, "kind": "shared"} for name in sorted(staged.keys() - listed))
         for item in files:
             filename = item.get("name")
             if filename in staged:
@@ -223,10 +208,11 @@ def main() -> None:
                 "nativeCoreRevisionMarker": revision_marker,
                 "nativeCoreSourceRevision": core_source_revision,
                 "legacyFallback": False,
-                "titleCoreOverrides":{"CUSA08809":sotc_revision,"CUSA08034":sotc_revision},
-                "sotcCoreSha256":sotc_sha,
+                "coreCount": 1,
+                "titleProfiles": ["The Order: 1886", "Shadow of the Colossus",
+                                  "inFAMOUS Second Son", "The Last of Us Remastered"],
                 "bundledPatchCatalog": {
-                    "version": CATALOG_VERSION,
+                    "version": "unified-port-catalogues-v1",
                     "files": {name: catalogue_identity(data)
                               for name, data in catalogue_updates.items()},
                 },
@@ -236,8 +222,7 @@ def main() -> None:
                     "dexSha256": {name: sha256(path.read_bytes())
                                   for name, path in patched_dex_files.items()},
                 },
-                "glibcFallback": "025",
-                "removedGlibcVariants": ["020", "023", "024"],
+                "glibcFallback": None,
                 "deviceTested": False,
             }, indent=2) + "\n"
         ).encode("utf-8")
@@ -255,8 +240,8 @@ def main() -> None:
             die("Duplicate ZIP entries")
         with zipfile.ZipFile(io.BytesIO(result.read(RUNTIME_ZIP))) as runtime:
             names_in_runtime = set(runtime.namelist())
-            if GLIBC_KEEP not in names_in_runtime or GLIBC_DROP & names_in_runtime:
-                die("Wrong glibc runtime variants in slimmed APK")
+            if GLIBC_CORES & names_in_runtime:
+                die("An additional glibc core remained in the unified APK")
         new_runtime_manifest = json.loads(result.read(RUNTIME_MANIFEST))
         if new_runtime_manifest.get("runtimeVersion") != runtime_version:
             die("Installer runtimeVersion did not change with native core hash")
@@ -286,20 +271,11 @@ def main() -> None:
                 build_identity.get("packageRevision") != (args.package_revision or args.revision) or
                 build_identity.get("nativeCoreRevisionMarker") != revision_marker):
             die("APK build provenance and runtime installation identity disagree")
-        packaged_sotc = result.read(NATIVE_DIR + SOTC_CORE)
-        if build_identity.get("sotcCoreSha256") != sha256(packaged_sotc):
-            die("SotC pinned binary integrity mismatch")
-        if build_identity.get("titleCoreOverrides") != {
-                "CUSA08809": sotc_revision, "CUSA08034": sotc_revision}:
-            die("SotC revision provenance mismatch")
-        try:
-            require_revision(packaged_sotc, sotc_revision, "Packaged SotC core")
-        except ValueError as error:
-            die(str(error))
-        del packaged_sotc
-        all_runtime_paths = {x.get("path") for x in new_runtime_manifest.get("files", [])}
-        if GLIBC_KEEP not in all_runtime_paths or GLIBC_DROP & all_runtime_paths:
-            die("Wrong glibc variants still referenced by manifest")
+        if set(names) & {NATIVE_DIR + name for name in OLD_CORES}:
+            die("An additional Android core remained in the unified APK")
+        all_runtime_paths = {entry.get("path") for entry in new_runtime_manifest.get("files", [])}
+        if GLIBC_CORES & all_runtime_paths or removed & all_runtime_paths:
+            die("The manifest references a removed core or patch catalogue")
         for filename in CRITICAL_PRESERVED:
             if sha256(original.read(filename)) != sha256(result.read(filename)):
                 die(f"Unexpected frontend change: {filename}")

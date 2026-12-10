@@ -14,6 +14,9 @@ RESOLVER_FILE = Path("smali_classes2", RESOLVER[1:-1] + ".smali")
 METHOD = f".method public final resolveGuestBackend({PROFILE}{PROFILE}){BACKEND}"
 GET_BACKEND = f"{PROFILE}->getGuestBackend(){BACKEND}"
 FEX = f"{BACKEND}->FEX:{BACKEND}"
+GLIBC_LAUNCHER = Path("smali_classes2/com/bachatas4/android/runtime/process/RuntimeProcessLauncher.smali")
+GLIBC_LAUNCH = (".method public final launch(Lcom/bachatas4/android/runtime/process/RuntimeProcessRequest;)"
+                "Lcom/bachatas4/android/runtime/process/RuntimeProcessHandle;")
 
 
 def patch_resolver(smali: str) -> str:
@@ -31,12 +34,34 @@ def patch_resolver(smali: str) -> str:
     return smali[:method.start(1)] + body + smali[method.end(1):]
 
 
+def disable_glibc(smali: str) -> str:
+    expression = re.compile(r"^" + re.escape(GLIBC_LAUNCH) + r"\n(.*?)^\.end method$",
+                            re.MULTILINE | re.DOTALL)
+    matches = list(expression.finditer(smali))
+    if len(matches) != 1 or "->command(" not in matches[0][1]:
+        raise ValueError("Existing glibc launcher changed")
+    return expression.sub(
+        lambda match: GLIBC_LAUNCH + """
+    .locals 2
+
+    new-instance v0, Ljava/lang/IllegalStateException;
+    const-string v1, "Selecione um driver Vulkan Android direto para iniciar o Bachata."
+    invoke-direct {v0, v1}, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
+    throw v0
+.end method""", smali)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("decoded", type=Path)
-    path = parser.parse_args().decoded / RESOLVER_FILE
+    parser.add_argument("--native-only", action="store_true")
+    args = parser.parse_args()
+    path = args.decoded / RESOLVER_FILE
     try:
         patched = patch_resolver(path.read_text(encoding="utf-8"))
+        if args.native_only:
+            glibc = args.decoded / GLIBC_LAUNCHER
+            glibc.write_text(disable_glibc(glibc.read_text(encoding="utf-8")), encoding="utf-8")
         path.write_text(patched, encoding="utf-8")
     except (OSError, ValueError) as exc:
         parser.exit(1, f"FEX backend integration: {exc}\n")

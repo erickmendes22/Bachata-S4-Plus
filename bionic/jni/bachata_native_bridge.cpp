@@ -15,8 +15,6 @@
 #include <cerrno>
 #include <cstring>
 #include <string>
-#include <vector>
-#include "core_title_selector.h"
 
 namespace {
 constexpr const char* kTag = "BachataBionic";
@@ -27,7 +25,6 @@ constexpr const char* kStopSymbol =
 // Do not load libmain.so from the Uncharted port here: it uses SDLActivity
 // and a BBPROBE5 guest image, not this exact JNI+ANativeWindow contract.
 constexpr const char* kCore = "libbachata_bionic_core.so";
-constexpr const char* kSotcCore = "libbachata_sotc_core.so";
 
 using Run = jint (*)(JNIEnv*, jobject, jobject, jboolean,
                      jobjectArray, jobjectArray, jstring, jint);
@@ -161,16 +158,16 @@ bool apply_service_environment(JNIEnv* env, jobjectArray environment) {
 // Java's System.loadLibrary registers core JNI_OnLoad in this application's
 // ClassLoader. A raw dlopen alone does not do that, and manually calling
 // JNI_OnLoad from our adapter would create an inconsistent SDL runtime.
-bool load_core_from_service_classloader(JNIEnv* env, bool sotc) {
+bool load_core_from_service_classloader(JNIEnv* env) {
     jclass bridge = env->FindClass(
         "com/bachatas4/android/runtime/process/NativeRuntimeBridge");
     if (!bridge || env->ExceptionCheck()) return false;
-    jmethodID init = env->GetStaticMethodID(bridge, "loadCoreAndSetupJNI", "(Z)V");
+    jmethodID init = env->GetStaticMethodID(bridge, "loadCoreAndSetupJNI", "()V");
     if (!init || env->ExceptionCheck()) {
         env->DeleteLocalRef(bridge);
         return false;
     }
-    env->CallStaticVoidMethod(bridge, init, static_cast<jboolean>(sotc));
+    env->CallStaticVoidMethod(bridge, init);
     env->DeleteLocalRef(bridge);
     if (env->ExceptionCheck()) {
         __android_log_print(ANDROID_LOG_ERROR, kTag,
@@ -220,42 +217,12 @@ bool try_engine(const char* name) {
     return true;
 }
 
-bool select_sotc(JNIEnv* env,jobjectArray arguments) {
-    if(!arguments)return false;
-    std::vector<std::string> strings;
-    const auto n=env->GetArrayLength(arguments);
-    strings.reserve(n);
-    for(jsize i=0;i<n;++i) {
-        auto item=static_cast<jstring>(env->GetObjectArrayElement(arguments,i));
-        if(env->ExceptionCheck())return false;
-        if(!item){strings.emplace_back();continue;}
-        const char* raw=env->GetStringUTFChars(item,nullptr);
-        if(!raw){env->DeleteLocalRef(item);return false;}
-        strings.emplace_back(raw);
-        env->ReleaseStringUTFChars(item,raw);
-        env->DeleteLocalRef(item);
-    }
-    std::vector<std::string_view> views;
-    views.reserve(strings.size());
-    for(const auto& value:strings)views.emplace_back(value);
-    return BachataDispatch::SotcArgs(views);
-}
-Engine choose_engine(JNIEnv* env,bool sotc) {
+Engine open_engine(JNIEnv* env) {
     std::lock_guard<std::mutex> guard(engine_lock);
-    const char* selected=sotc?kSotcCore:kCore;
-    // A service process owns exactly one FEX/SDL core for its lifetime.
-    // Never load both cores, never silently fall back to the other.
-    if(engine.run) {
-        if(std::strcmp(engine.name,selected)!=0) {
-            throw_java(env,"Bachata: restart runtime service before changing core");
-            return {};
-        }
-        return engine;
-    }
-    if(!load_core_from_service_classloader(env,sotc)||!try_engine(selected))
+    if (engine.run) return engine;
+    if (!load_core_from_service_classloader(env) || !try_engine(kCore))
         return {};
-    std::fprintf(stderr,"BACHATA_CORE_DISPATCH profile=%s library=%s\n",
-                 sotc?"SotC-dedicated":"main",selected);
+    std::fprintf(stderr, "BACHATA_UNIFIED_CORE library=%s\n", kCore);
     return engine;
 }
 } // namespace
@@ -269,9 +236,7 @@ Java_com_bachatas4_android_runtime_process_NativeRuntimeBridge_run(
     ScopedServiceProcessIO process_io(env, root, flags);
     if (!process_io.ok) return -1;
     if (!apply_service_environment(env, environment)) return -1;
-    const bool sotc=select_sotc(env,arguments);
-    if(env->ExceptionCheck())return -1;
-    const Engine selected=choose_engine(env,sotc);
+    const Engine selected = open_engine(env);
     if(!selected.run) {
         if(!env->ExceptionCheck())throw_java(env,"Bachata: selected Bionic core could not load");
         return -1;

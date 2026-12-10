@@ -28,15 +28,10 @@ NEW = """    const-string v0, "bachata_native_runtime"
     # The JNI adapter loads the core via loadCoreAndSetupJNI() after setup.
     .line 14"""
 CORE_HELPER = """
-.method public static final loadCoreAndSetupJNI(Z)V
+.method public static final loadCoreAndSetupJNI()V
     .locals 1
 
-    if-eqz p0, :main_core
-    const-string v0, "bachata_sotc_core"
-    goto :load_core
-    :main_core
     const-string v0, "bachata_bionic_core"
-    :load_core
     invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V
 
     invoke-static {}, Lorg/libsdl/app/SDL;->setupJNI()V

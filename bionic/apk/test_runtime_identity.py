@@ -133,6 +133,22 @@ def test() -> None:
             else:
                 raise AssertionError("Accepted untracked catalogue or overwritten build identity")
 
+        new_patch = "patches/bachata-official/TheLastOfUsRemastered_CUSA00552.xml"
+        obsolete = "patches/bachata-official/TheOrder1886.xml"
+        native_updates = {new_patch: b"<Patch/>"}
+        native_zip, native_manifest = compact_runtime(
+            original, runtime_version=runtime_identity(CORE_SHA, native_updates),
+            core_revision=REVISION, core_sha256=CORE_SHA, extra_updates=native_updates,
+            native_only=True, removed_patches=frozenset({obsolete}),
+        )
+        with zipfile.ZipFile(io.BytesIO(native_zip)) as native:
+            forbidden = GLIBC_DROP | {GLIBC_KEEP, obsolete}
+            assert forbidden.isdisjoint(native.namelist())
+            tracked = {item["path"]: item for item in json.loads(native_manifest)["files"]}
+            assert forbidden.isdisjoint(tracked)
+            assert native.read(new_patch) == native_updates[new_patch]
+            assert tracked[new_patch]["sha256"] == hashlib.sha256(native_updates[new_patch]).hexdigest()
+
     print("BACHATA_RUNTIME_REEXTRACTION_CONTRACT_PASS", version, REVISION)
 
 
@@ -140,5 +156,3 @@ if __name__ == "__main__":
     test()
     from test_frontend_dex_layout import test as test_frontend_dex_layout
     test_frontend_dex_layout()
-    from test_core_pins import test as test_core_pins
-    test_core_pins()

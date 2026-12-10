@@ -77,6 +77,8 @@ prefix = r'''
 #include <unordered_set>
 #include <vector>
 #include <pugixml.hpp>
+#include "common/bachata_title_ids.h"
+#include "core/loader/tlou_boot_groups.h"
 #include "common/memory_patcher.h"
 #include "common/guarded_patch_group.h"
 using u8=std::uint8_t; using u16=std::uint16_t; using u32=std::uint32_t;
@@ -84,6 +86,9 @@ using u64=std::uint64_t; using s32=std::int32_t;
 #define LOG_ERROR(...) ((void)0)
 #define LOG_WARNING(...) ((void)0)
 #define LOG_INFO(...) ((void)0)
+namespace Common {
+template<class T> struct Singleton { static T* Instance(){static T value;return &value;} };
+}
 namespace Core {
 struct MemoryManager {
     std::uintptr_t hole_begin{},hole_end{};
@@ -94,9 +99,6 @@ struct MemoryManager {
         return hole_begin && address<hole_end && hole_begin<address+size ? 0 : size;
     }
 };
-}
-namespace Common {
-template<class T> struct Singleton { static T* Instance(){static T value;return &value;} };
 }
 namespace MemoryPatcher {
 uintptr_t g_eboot_address{};
@@ -227,6 +229,10 @@ with tempfile.TemporaryDirectory(prefix='bachata-patch-groups-') as tmp:
     (common / 'patch_session.h').write_text(
         '#pragma once\nnamespace PatchSession { struct Config; enum class RejectReason { None }; }\n')
     (common / 'guarded_patch_group.h').write_bytes((source / 'src/common/guarded_patch_group.h').read_bytes())
+    (common / 'bachata_title_ids.h').write_bytes((source / 'src/common/bachata_title_ids.h').read_bytes())
+    loader = root / 'core/loader'
+    loader.mkdir(parents=True)
+    (loader / 'tlou_boot_groups.h').write_bytes((source / 'src/core/loader/tlou_boot_groups.h').read_bytes())
     cpp = root / 'test.cpp'
     program = (prefix + '\n'.join(function(n) for n in names_before) + '\n' + group + '\n' +
                '\n'.join(function(n) for n in names_after) + '\n' + tests)

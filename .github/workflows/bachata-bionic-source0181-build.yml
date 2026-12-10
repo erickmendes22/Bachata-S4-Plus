@@ -3,7 +3,7 @@ on:
   # The user requested an actual Android APK to test the fixed launch.
   # New commits supersede earlier builds; only the latest complete core runs.
   push:
-    branches: [work/bionic-wsi-fex-async-package-20261125]
+    branches: [work/bionic-fps-baseline-20261125, work/bionic-order-parity-recovery-20261125]
     paths:
       - '.github/workflows/bachata-bionic-generic-source.yml'
       - 'bionic/generic/**'
@@ -12,13 +12,7 @@ on:
       - 'bionic/source0181/**'
       - '.github/workflows/bachata-bionic-source0181-build.yml'
   workflow_dispatch:
-    inputs:
-      core_run_id:
-        description: 'Existing successful 0.18.1 core run for APK-only packaging, bypassing native rebuild'
-        required: false
-        type: string
 
-# Only the newest exact two-core package should wait for validation.
 concurrency:
   group: bachata-bionic-full-${{ github.ref }}
   cancel-in-progress: true
@@ -29,10 +23,12 @@ permissions:
 
 jobs:
   bionic-source-preflight:
-    if: false
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') }}
     name: Fast Bionic/FEX source and ABI audit (no APK)
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    # The full regression set includes presentation/alias mutation builds.
+    # Keep every gate; allow its measured runtime before NDK starts.
+    timeout-minutes: 25
     steps:
       - name: Checkout Bachata sources
         uses: actions/checkout@v4
@@ -56,10 +52,6 @@ jobs:
           # tracks core SHA, and extraction manifest hashes match updated files.
           python3 bionic/apk/test_runtime_identity.py
           python3 bionic/apk/test_patch_frontend.py
-          python3 bionic/apk/test_order102_patch_catalog.py
-          python3 bionic/apk/test_order_patch_catalog_migration.py
-          c++ -std=c++17 -Wall -Wextra -Werror bionic/jni/test_core_title_selector.cpp -o /tmp/bachata-title-selector
-          /tmp/bachata-title-selector
           # Exercise x86 guest register/RSP/RET fiber transitions on a host mock
           # BEFORE building Android/FEX, to catch missing assembly semantics.
           python3 bionic/source0181/test_fex_fiber.py
@@ -93,6 +85,53 @@ jobs:
           grep -Fq 'BIONIC_CPP_FAIL_FAST_START' bionic/generic/build-generic.sh
           ! grep -Fq -- '-- -k 0' bionic/generic/build-generic.sh
           python3 bionic/source0181/assert_native_api.py --source generic-upstream
+          python3 bionic/source0181/test_memory_transaction.py --source generic-upstream
+          python3 bionic/source0181/test_dmem_exact_ranges.py --source generic-upstream
+          python3 bionic/source0181/test_order_renderer_parity.py --source generic-upstream
+          python3 bionic/source0181/test_playgo_donor_contract.py --source generic-upstream
+          python3 bionic/source0181/test_donor_barrier_tree.py --source generic-upstream
+          python3 bionic/source0181/test_present_boot_ownership.py --source generic-upstream
+          python3 bionic/source0181/test_wsi_fex_guard.py --source generic-upstream
+          python3 bionic/source0181/test_fex_fault_evidence.py --source generic-upstream
+          python3 bionic/source0181/test_fex_clock_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_frame_protocol.py --source generic-upstream
+          git -C generic-upstream submodule update --init --depth 1 externals/pugixml
+          python3 bionic/source0181/test_guarded_patch_groups.py --source generic-upstream
+          python3 bionic/source0181/test_donor_alu_semantics.py --source generic-upstream
+          python3 bionic/source0181/test_donor_wave64_lds.py --source generic-upstream
+          python3 bionic/source0181/test_donor_shader_inputs.py --source generic-upstream
+          python3 bionic/source0181/test_donor_early_depth.py --source generic-upstream
+          python3 bionic/source0181/test_donor_nan_clamp.py --source generic-upstream
+          python3 bionic/source0181/test_readconst_addr64.py --source generic-upstream
+          python3 bionic/source0181/test_donor_draw_pipeline.py --source generic-upstream
+          python3 bionic/source0181/test_indirect_submission_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_texture_binding_memo.py --source generic-upstream
+          python3 bionic/source0181/test_texture_view_memo.py --source generic-upstream
+          python3 bionic/source0181/test_shader_stall_progress.py --source generic-upstream
+          python3 bionic/source0181/test_pending_gpu_callbacks.py --source generic-upstream
+          python3 bionic/source0181/test_pending_poll.py --source generic-upstream
+          python3 bionic/source0181/test_fios_callback_abi.py --source generic-upstream
+          python3 bionic/source0181/test_shared_io_fios_exports.py --source generic-upstream
+          python3 bionic/source0181/test_event_flag_delivery.py --source generic-upstream
+          python3 bionic/source0181/test_shared_io_dependencies.py --source generic-upstream
+          python3 bionic/source0181/test_order_render_state_memo.py --source generic-upstream
+          python3 bionic/source0181/test_order_barrier_census.py --source generic-upstream
+          python3 bionic/source0181/test_present_queue_progress.py --source generic-upstream
+          python3 bionic/source0181/test_ahb_present_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_order_image_alias.py --source generic-upstream
+          python3 bionic/source0181/test_order_alias_download.py --source generic-upstream
+          python3 bionic/source0181/test_order_pass_end_reasons.py --source generic-upstream
+          python3 bionic/source0181/test_order_readconst_pool.py --source generic-upstream
+          python3 bionic/source0181/test_order_readconst_reuse.py --source generic-upstream
+          python3 bionic/source0181/test_order_shader_warmup.py --source generic-upstream
+          python3 bionic/source0181/test_donor_appcontent.py --source generic-upstream
+          python3 bionic/source0181/test_donor_sema.py --source generic-upstream
+          python3 bionic/source0181/test_donor_io_cond.py --source generic-upstream
+          python3 bionic/source0181/test_order_prepared_sharps.py --source generic-upstream
+          python3 bionic/source0181/test_order_frame_pacing.py --source generic-upstream
+          python3 bionic/source0181/test_order_render_pass_coalescing.py --source generic-upstream
+          python3 bionic/source0181/test_surface_metadata_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_donor_pipeline_key.py --source generic-upstream
           # Fail the cheap preflight if the host protobuf generator can again
           # become a cached /usr/bin/protoc after restoring CMakeCache.txt.
           grep -Fq 'BACHATA_HOST_PROTOC_EXECUTABLE:FILEPATH' bionic/generic/build-generic.sh
@@ -141,39 +180,152 @@ jobs:
           /tmp/bachata-icd-test
           echo 'Fast Bionic source preflight passed; full build is deliberately opt-in.'
 
-  generic-shadps4-android:
-    # The full core job below compiles and validates the actual source.
-    # Skip an obsolete isolated compilation not required for the APK.
-    if: false
+  full-ps4-bionic:
+    # Do not spend ~20 minutes compiling for each speculative source change.
+    # Full core and P36 APK build only on explicit workflow_dispatch or
+    # an intentional commit message carrying [build-apk].
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') }}
+    needs: [bionic-source-preflight]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 180
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPILERCHECK: content  # NDK binary timestamp changes on fresh runners; hash actual compiler
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPRESS: "true"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_NOHASHDIR: "true"
     steps:
-      - name: Bachata S4+ JNI and Android frontend overlay
+      - name: Bachata S4+ Android JNI integration
         uses: actions/checkout@v4
 
-      - name: Full generic shadPS4/FEX source (not old onRps4 runtime)
+      - name: Native Android FEX/Vulkan reference source
         uses: actions/checkout@v4
         with:
-          repository: zenithblue-oss/shadps4-arm64
-          ref: be6bc2e9c60799e071dd2fafa6216e8d80ec619c
-          path: upstream
-          submodules: false
+          repository: erickmendes22/uncharted-android
+          ref: 148656bc7ae1b8b482d95e33d49f0729421ff477
+          path: port
+          submodules: recursive
           persist-credentials: false
 
-      - name: Apply Android native JNI and Vulkan WSI integration
+      - name: Reconstruct REAL upstream shadPS4 0.18.1 Android/FEX source for full build
         run: |
           set -euo pipefail
-          python3 -m py_compile bionic/generic/port_generic.py
-          python3 bionic/generic/port_generic.py upstream
-          git -C upstream diff --check
-          grep -q 'add_library(shadps4 SHARED' upstream/CMakeLists.txt
-          grep -q 'BachataCoreMain' upstream/src/main.cpp
-          grep -q 'createAndroidSurfaceKHR' upstream/src/video_core/renderer_vulkan/vk_platform.cpp
-          grep -q 'bionic_core' upstream/CMakeLists.txt
-          if grep -Ri 'dev-Ali2008/onRps4-runtime' bionic/generic/; then
-            echo "Obsolete onRps4 runtime reference in native integration" >&2
-            exit 1
-          fi
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/zenithblue-oss/shadps4-arm64.git generic-upstream
+          git -C generic-upstream checkout --quiet be6bc2e9c60799e071dd2fafa6216e8d80ec619c
+          git -C generic-upstream config user.name 'Bachata Source Port CI'
+          git -C generic-upstream config user.email 'source-port@users.noreply.github.com'
+          git -C generic-upstream remote add shadps4 https://github.com/shadps4-emu/shadPS4.git
+          git -C generic-upstream fetch --quiet --filter=blob:none shadps4 3912336fdfffbd5c99b59d92e997ea6ebd62216c
+          python3 bionic/source0181/rebase_arm64.py --source generic-upstream --output out/source0181
+          python3 bionic/source0181/port_0181.py --source generic-upstream --report out/source0181/bionic-0181-parity.json
+          grep -Fq 'set(EMULATOR_VERSION_MINOR "18")' generic-upstream/CMakeLists.txt
+          # Upstream 0.18.1 introduces imgui/protobuf/zstd/zarchive/abseil.
+          # Preserve the FEX/Bachata host submodules AND register every
+          # gitlink introduced by the newer PS4 core.
+          git -C generic-upstream show FETCH_HEAD:.gitmodules > out/source0181/upstream-0181.gitmodules
+          python3 - <<'PY'
+          import configparser
+          from pathlib import Path
+          old=Path("generic-upstream/.gitmodules")
+          upstream=Path("out/source0181/upstream-0181.gitmodules")
+          left=configparser.ConfigParser(interpolation=None)
+          right=configparser.ConfigParser(interpolation=None)
+          left.read(old)
+          right.read(upstream)
+          added=[]
+          for sec in right.sections():
+              if sec in left:
+                  continue
+              left.add_section(sec)
+              for key,value in right.items(sec):
+                  left.set(sec,key,value)
+              added.append(sec)
+          with old.open("w") as out:
+              left.write(out)
+          # configparser writes an extra empty line at EOF; diff --check
+          # rejects it even though the actual gitlinks are valid.
+          old.write_text(old.read_text().rstrip() + "\n")
+          print("REGISTERED_0181_SUBMODULES",added)
+          assert any("externals/imgui" in sec for sec in left.sections())
+          PY
+          git -C generic-upstream submodule sync
+          git -C generic-upstream submodule update --init --recursive --jobs 4
+          test -s generic-upstream/externals/sdl3/CMakeLists.txt
+          test -s generic-upstream/src/core/fex/fex_guest_engine.cpp
+          test -s generic-upstream/src/shader_recompiler/recompiler.cpp
+          echo REAL_SHADPS4_0181_SOURCE_AND_BIONIC_HOST_ASSEMBLED
+
+      - name: Enforce diagnosed 0.16/0.18 C++ API contracts before NDK
+        run: |
+          set -euo pipefail
+          python3 bionic/source0181/assert_native_api.py --source generic-upstream
+          python3 bionic/source0181/test_memory_transaction.py --source generic-upstream
+          python3 bionic/source0181/test_dmem_exact_ranges.py --source generic-upstream
+          python3 bionic/source0181/test_order_renderer_parity.py --source generic-upstream
+          python3 bionic/source0181/test_playgo_donor_contract.py --source generic-upstream
+          python3 bionic/source0181/test_donor_barrier_tree.py --source generic-upstream
+          python3 bionic/source0181/test_present_boot_ownership.py --source generic-upstream
+          python3 bionic/source0181/test_wsi_fex_guard.py --source generic-upstream
+          python3 bionic/source0181/test_fex_fault_evidence.py --source generic-upstream
+          python3 bionic/source0181/test_fex_clock_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_frame_protocol.py --source generic-upstream
+          git -C generic-upstream submodule update --init --depth 1 externals/pugixml
+          python3 bionic/source0181/test_guarded_patch_groups.py --source generic-upstream
+          python3 bionic/source0181/test_donor_alu_semantics.py --source generic-upstream
+          python3 bionic/source0181/test_donor_wave64_lds.py --source generic-upstream
+          python3 bionic/source0181/test_donor_shader_inputs.py --source generic-upstream
+          python3 bionic/source0181/test_donor_early_depth.py --source generic-upstream
+          python3 bionic/source0181/test_donor_nan_clamp.py --source generic-upstream
+          python3 bionic/source0181/test_readconst_addr64.py --source generic-upstream
+          python3 bionic/source0181/test_donor_draw_pipeline.py --source generic-upstream
+          python3 bionic/source0181/test_indirect_submission_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_texture_binding_memo.py --source generic-upstream
+          python3 bionic/source0181/test_texture_view_memo.py --source generic-upstream
+          python3 bionic/source0181/test_shader_stall_progress.py --source generic-upstream
+          python3 bionic/source0181/test_pending_gpu_callbacks.py --source generic-upstream
+          python3 bionic/source0181/test_pending_poll.py --source generic-upstream
+          python3 bionic/source0181/test_fios_callback_abi.py --source generic-upstream
+          python3 bionic/source0181/test_shared_io_fios_exports.py --source generic-upstream
+          python3 bionic/source0181/test_event_flag_delivery.py --source generic-upstream
+          python3 bionic/source0181/test_shared_io_dependencies.py --source generic-upstream
+          python3 bionic/source0181/test_order_render_state_memo.py --source generic-upstream
+          python3 bionic/source0181/test_order_barrier_census.py --source generic-upstream
+          python3 bionic/source0181/test_present_queue_progress.py --source generic-upstream
+          python3 bionic/source0181/test_ahb_present_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_order_image_alias.py --source generic-upstream
+          python3 bionic/source0181/test_order_alias_download.py --source generic-upstream
+          python3 bionic/source0181/test_order_pass_end_reasons.py --source generic-upstream
+          python3 bionic/source0181/test_order_readconst_pool.py --source generic-upstream
+          python3 bionic/source0181/test_order_readconst_reuse.py --source generic-upstream
+          python3 bionic/source0181/test_order_shader_warmup.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_page_owner.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_staging_classes.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_stall_progress.py --source generic-upstream
+          python3 bionic/source0181/test_sotc_fence_publication.py --source generic-upstream
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I generic-upstream/src bionic/source0181/test_sotc_load_flush.cpp -o /tmp/test-sotc-load-flush
+          /tmp/test-sotc-load-flush
+          python3 bionic/source0181/test_donor_appcontent.py --source generic-upstream
+          python3 bionic/source0181/test_donor_sema.py --source generic-upstream
+          python3 bionic/source0181/test_donor_io_cond.py --source generic-upstream
+          python3 bionic/source0181/test_order_prepared_sharps.py --source generic-upstream
+          python3 bionic/source0181/test_order_frame_pacing.py --source generic-upstream
+          python3 bionic/source0181/test_order_render_pass_coalescing.py --source generic-upstream
+          python3 bionic/source0181/test_surface_metadata_protocol.py --source generic-upstream
+          python3 bionic/source0181/test_donor_pipeline_key.py --source generic-upstream
+          python3 - <<'PY'
+          import json
+          data = json.load(open("out/source0181/bionic-0181-parity.json"))
+          assert data["auditPassed"]
+          api = data["modern0181ApiReconciliation"]
+          assert api and len(api["restoredMatchingImplementations"]) >= 13
+          assert len(api["portedInterfaces"]) >= 9
+          assert any("FEX pthread semaphores" in item for item in api["fexAdaptersKept"])
+          print("FULL_BIONIC_0181_SUBSYSTEM_API_COHERENCE_VERIFIED")
+          print(json.dumps(api, indent=2))
+          PY
 
       - name: Android NDK r30
         uses: android-actions/setup-android@v3
@@ -182,30 +334,222 @@ jobs:
             platform-tools
             ndk;30.0.14904198
 
-      - name: Compile real ARM64/Bionic JNI core entrypoint
+      - name: Host dependencies for full cross-compilation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm git cmake ninja-build python3-venv \
+            bison flex pkg-config curl unzip zip glslang-tools binutils ccache spirv-tools
+          # Public protoc 36.0 generates incompatible code for the pinned
+          # shadexternals/protobuf fork; build the matching host compiler.
+          bash -n bionic/build-core.sh
+          bash -n bionic/generic/build-generic.sh
+
+      - name: Validate actual donor atomic and LDS SPIR-V with pinned Sirit
+        run: |
+          python3 bionic/source0181/test_donor_spirv_emission.py \
+            --source generic-upstream --sirit generic-upstream/externals/sirit \
+            --out out/spirv-validation
+          python3 bionic/source0181/test_indirect_submission_protocol.py --source generic-upstream --validate-spirv
+
+      - name: Restore cross-build and compiler caches (pinned NDK and sources)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ccache
+            out/bionic/deps
+            out/bionic/fex
+            out/bionic/fex-android
+            out/bionic/libadrenotools
+            out/bionic/adrenotools-android
+            out/bionic/gpu-build
+            out/bionic/shadps4-generic-android
+            out/bionic/host-absl-build
+            out/bionic/host-protoc-build
+            out/bionic/host-protoc-prefix
+          key: bachata-full-bionic-r30-${{ github.sha }}
+          restore-keys: |
+            bachata-full-bionic-r30-
+
+      # A separate stage archive preserves the old 1.39-GB native/ccache
+      # cache version; adding stage to its path list would invalidate it.
+      - name: Restore native stage separately from incremental C++ cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/bionic/stage
+          key: bachata-0181-native-stage-r30-${{ github.sha }}
+          restore-keys: |
+            bachata-0181-native-stage-r30-
+
+      # Restore the previous checkout timestamps ONLY for byte-identical
+      # inputs. Without this step a fresh git clone makes all sources newer
+      # than the restored .o files, forcing a false ~400-file rebuild.
+      - name: Restore identical C++ source timestamps for real Ninja incremental builds
+        shell: bash
         run: |
           set -euo pipefail
-          NDK="$ANDROID_HOME/ndk/30.0.14904198"
-          CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang++"
-          mkdir -p out/generic
-          "$CXX" -std=c++23 -O2 -Wall -Wextra -Werror -fPIC \
-            -I bionic/generic \
-            -c bionic/generic/android_native_core.cpp \
-            -o out/generic/android_native_core.o
-          readelf -h out/generic/android_native_core.o | grep -q AArch64
-          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" out/generic/android_native_core.o \
-            | grep -F Java_com_bachatas4_android_runtime_process_NativeRuntimeBridge_run > /dev/null
-          echo 'JNI entrypoint built as ARM64 Android Bionic object.'
+          python3 bionic/source0181/incremental_inputs.py restore
+          # Stats since this execution, not the cumulative cache archive.
+          ccache --zero-stats
 
-      - name: Preserve generic source patch and object for integration
+      - name: Check reusable FEX/Vulkan binaries and pinned dependencies
+        id: native-prereq-cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="$(NDK="$ANDROID_HOME/ndk/30.0.14904198" bash bionic/source0181/native_cache.sh check)"
+          case "$mode" in ready|restage|repair_fex|repair_ffmpeg|rebuild) ;; *) exit 2;; esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "BIONIC_NATIVE_CACHE_MODE=$mode"
+
+      - name: Reuse, restage or rebuild native FEXCore/Vulkan prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="${{ steps.native-prereq-cache.outputs.mode }}"
+          if [[ "$mode" == "ready" ]]; then
+            echo BIONIC_FEX_VULKAN_CACHE_HIT
+          elif [[ "$mode" == "restage" ]]; then
+            NDK="$ANDROID_HOME/ndk/30.0.14904198" BACHATA_JOBS=2 \
+              BACHATA_REUSE_NATIVE_BUILD=1 bash bionic/build-core.sh
+          elif [[ "$mode" == "repair_fex" ]]; then
+            echo "BACHATA_REPAIR_FEXCORE_AND_VERIFY_FFMPEG_DEV_PREFIX"
+            NDK="$ANDROID_HOME/ndk/30.0.14904198" BACHATA_JOBS=2 \
+              BACHATA_REPAIR_FEX_ONLY=1 bash bionic/build-core.sh
+          elif [[ "$mode" == "repair_ffmpeg" ]]; then
+            echo "BACHATA_REPAIR_FFMPEG_DEV_PREFIX_ONLY_NO_FEX_REBUILD"
+            NDK="$ANDROID_HOME/ndk/30.0.14904198" BACHATA_JOBS=2 \
+              BACHATA_REPAIR_FFMPEG_ONLY=1 bash bionic/build-core.sh
+          elif [[ "$mode" == "rebuild" ]]; then
+            NDK="$ANDROID_HOME/ndk/30.0.14904198" BACHATA_JOBS=2 bash bionic/build-core.sh
+          else
+            echo "::error::Unrecognized prerequisite cache mode"
+            exit 2
+          fi
+          # Restore cross-compiler FFmpeg and SDL linker inputs even when the
+          # separately cached APK-stage .so files already appear complete.
+          NDK="$ANDROID_HOME/ndk/30.0.14904198" BACHATA_JOBS=2 \
+            bash bionic/source0181/native_cache.sh restore_deps
+          NDK="$ANDROID_HOME/ndk/30.0.14904198" \
+            bash bionic/source0181/native_cache.sh stamp
+
+      - name: Build host protoc from matching pinned protobuf source and test ABI
+        id: host_protoc
+        run: |
+          set -euo pipefail
+          BACHATA_HOST_JOBS=6 bash bionic/source0181/build_host_protoc.sh
+          echo "$GITHUB_WORKSPACE/out/bionic/host-protoc-build" >> "$GITHUB_PATH"
+          test -s out/bionic/host-protoc-smoketest/shadnet.pb.cc
+          ! grep -Fq 'TcParser::MpUnknownFields' out/bionic/host-protoc-smoketest/shadnet.pb.cc
+
+      - name: Cache native prerequisites immediately before full C++ compilation
+        uses: actions/cache/save@v4
+        with:
+          path: out/bionic/stage
+          key: bachata-0181-native-stage-r30-${{ github.sha }}
+
+      - name: Audit full class of FEX libc NIDs without hiding missing functions
+        run: |
+          set -euo pipefail
+          python3 bionic/generic/audit_fex_libc.py --upstream generic-upstream
+          python3 bionic/generic/audit_fex_libc.py --upstream generic-upstream >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Audit FEX libc heap and guest printf entrypoints
+        run: |
+          set -euo pipefail
+          for nid in 'gQX+4GDQjpM' 'tIhsqj0qsFE' 'Y7aJ1uydPMo' '2X5agFjKxMc' 'Q2V+iqvjgC0'; do
+            grep -Fq "$nid" bionic/generic/android_libc_boot.cpp || { echo "::error::missing FEX libc NID $nid"; exit 2; }
+          done
+          grep -Fq 'Core::VMAType::Flexible' bionic/generic/android_libc_boot.cpp
+
+      - name: Compile FULL shadPS4 with Android Vulkan loader + Turnip ICD recovery
+        run: |
+          python3 -m py_compile bionic/generic/port_generic.py
+          NDK="$ANDROID_HOME/ndk/30.0.14904198" BACHATA_JOBS=2 \
+            BIONIC_SOURCE0181_PREPATCHED=1 GENERIC_SHADPS4_SOURCE="$GITHUB_WORKSPACE/generic-upstream" \
+            bash bionic/generic/build-generic.sh
+          grep -aFq "0.18.1 WIP" out/bionic/stage/lib/arm64-v8a/libbachata_bionic_core.so
+          grep -aFq 'BIONIC_VULKAN_LOADER_READY' out/bionic/stage/lib/arm64-v8a/libbachata_bionic_core.so
+          grep -aFq 'BIONIC_VULKAN_CUSTOM_BRIDGE_READY' out/bionic/stage/lib/arm64-v8a/libbachata_bionic_core.so
+          echo 'BIONIC_VULKAN_LOADER_RESOLVER_INCLUDED_IN_CORE'
+          # Cache hit/miss counts determine whether a future native build can
+          # be reduced further without dropping required emulator components.
+          ccache --show-stats || true
+
+      - name: Build original Bachata JNI ABI adapter for integrated core
+        run: |
+          set -euo pipefail
+          cmake -S bionic/jni -B out/bionic/jni-build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/30.0.14904198/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=33 -DCMAKE_BUILD_TYPE=Release
+          cmake --build out/bionic/jni-build -j2
+          cp out/bionic/jni-build/libbachata_native_runtime.so out/bionic/stage/lib/arm64-v8a/
+          readelf -Ws out/bionic/stage/lib/arm64-v8a/libbachata_bionic_core.so \
+            | grep -F Java_com_bachatas4_android_runtime_process_NativeRuntimeBridge_run > /dev/null
+          readelf -d out/bionic/stage/lib/arm64-v8a/libbachata_bionic_core.so \
+            | grep -q 'Shared library: \[libc.so\]'
+
+      - name: Upload completed native game-generic PS4 core
         uses: actions/upload-artifact@v4
         with:
-          name: Bachata-generic-shadPS4-Bionic-JNI-source-validation
-          path: out/generic/android_native_core.o
+          name: Bachata-S4Plus-REAL-shadPS4-0181-FEX-Bionic-core
+          path: out/bionic/stage/
+          if-no-files-found: error
           retention-days: 14
 
+      - name: Preserve source reconciliation and emitted SPIR-V validation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bachata-functional-parity-validation
+          path: |
+            out/source0181/
+            out/spirv-validation/*.spv
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Keep full-core CMake diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bachata-FULL-generic-build-failure-diagnostics
+          path: |
+            out/bionic/shadps4-generic-android/CMakeFiles/CMakeConfigureLog.yaml
+            out/bionic/shadps4-generic-android/CMakeCache.txt
+            out/bionic/host-protoc-build/CMakeCache.txt
+            out/bionic/host-absl-build/CMakeCache.txt
+            out/bionic/ndk-errors-summary.txt
+            out/bionic/deps/build/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Snapshot source hashes and timestamps for the next incremental build
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 bionic/source0181/incremental_inputs.py snapshot
+
+      - name: Cache successfully compiled objects even after an unrelated link error
+        if: ${{ !cancelled() && steps.host_protoc.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ccache
+            out/bionic/deps
+            out/bionic/fex
+            out/bionic/fex-android
+            out/bionic/libadrenotools
+            out/bionic/adrenotools-android
+            out/bionic/gpu-build
+            out/bionic/shadps4-generic-android
+            out/bionic/host-absl-build
+            out/bionic/host-protoc-build
+            out/bionic/host-protoc-prefix
+          key: bachata-full-bionic-r30-${{ github.sha }}
+
   assemble-bionic-apk:
-    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[apk-only]') }}
+    needs: full-ps4-bionic
     name: Assemble and sign Bachata S4+ 0.2.7 actual source 0.18.1 Bionic APK
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -227,63 +571,27 @@ jobs:
             exit 3
           fi
 
-      - name: Resolve core reuse request and verify native source unchanged
-        id: core
-        run: |
-          set -euo pipefail
-          python3 bionic/apk/test_core_pins.py
-          read -r run rev sotc_run sotc_rev < <(python3 bionic/apk/core_pins.py)
-          git merge-base --is-ancestor "$rev" HEAD
-          git diff --exit-code "$rev" HEAD -- bionic/source0181 bionic/generic bionic/build-core.sh
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "revision=$rev" >> "$GITHUB_OUTPUT"
-          echo "sotc_run=$sotc_run" >> "$GITHUB_OUTPUT"
-          echo "sotc_revision=$sotc_rev" >> "$GITHUB_OUTPUT"
-
-      - name: Wait for completed native validation of both exact FEX revisions
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAIN_RUN: ${{ steps.core.outputs.run }}
-          MAIN_REVISION: ${{ steps.core.outputs.revision }}
-          SOTC_RUN: ${{ steps.core.outputs.sotc_run }}
-          SOTC_REVISION: ${{ steps.core.outputs.sotc_revision }}
-        run: |
-          set -euo pipefail
-          for pair in "$MAIN_RUN $MAIN_REVISION" "$SOTC_RUN $SOTC_REVISION"; do
-            read -r run revision <<< "$pair"
-            for attempt in $(seq 1 360); do
-              state="$(gh api repos/$GITHUB_REPOSITORY/actions/runs/$run)"
-              test "$(jq -r .head_sha <<< "$state")" = "$revision"
-              [[ "$(jq -r .status <<< "$state")" == completed ]] && break
-              sleep 15
-            done
-            test "$(jq -r .head_sha <<< "$state")" = "$revision"
-            test "$(jq -r .status <<< "$state")" = completed
-            test "$(jq -r .conclusion <<< "$state")" = success
-          done
-      - name: Retrieve successful updated Bionic core from pinned build
+      - name: Retrieve the single source-built FEX core
         uses: actions/download-artifact@v4
         with:
           name: Bachata-S4Plus-REAL-shadPS4-0181-FEX-Bionic-core
           path: out/bionic/stage
-          run-id: ${{ steps.core.outputs.run }}
-          github-token: ${{ github.token }}
-
-      - name: Verify reused core revision
-        if: ${{ steps.core.outputs.revision != '' }}
-        env:
-          EXPECTED_REVISION: ${{ steps.core.outputs.revision }}
-        run: |
-          set -euo pipefail
-          test "$(cat out/bionic/stage/BIONIC_SOURCE_REVISION.txt)" = "$EXPECTED_REVISION"
-
-      - name: Retrieve dedicated validated Bachata SotC FEX core (not a port APK)
-        uses: actions/download-artifact@v4
+      - name: Verify the core belongs to this build
+        run: test "$(cat out/bionic/stage/BIONIC_SOURCE_REVISION.txt)" = "$GITHUB_SHA"
+      - name: Check out the pinned TLOU patch recipes
+        uses: actions/checkout@v4
         with:
-          name: Bachata-S4Plus-REAL-shadPS4-0181-FEX-Bionic-core
-          path: out/sotc-stage
-          run-id: ${{ steps.core.outputs.sotc_run }}
-          github-token: ${{ github.token }}
+          repository: erickmendes22/tlou-remastered-android
+          ref: 2853475c069de6d2f001b77994ff8ea03e0d9505
+          path: out/tlou
+          persist-credentials: false
+      - name: Check out the pinned ISS patch catalogue
+        uses: actions/checkout@v4
+        with:
+          repository: erickmendes22/iss_android
+          ref: 879fe3ce5a636321d8d578292ec9ea4c5c946082
+          path: out/iss
+          persist-credentials: false
 
       - name: Android build tools and ELF patching
         uses: android-actions/setup-android@v3
@@ -325,7 +633,7 @@ jobs:
           java -Xmx5G -jar out/apk/apktool-2.12.1.jar d -f -r \
             out/apk/Bachata-S4-Plus-v0.2.7-base.apk -o out/apk/decoded > out/apk/apktool-decompile.log 2>&1 || { cat out/apk/apktool-decompile.log; exit 1; }
           python3 bionic/apk/patch_frontend.py out/apk/decoded
-          python3 bionic/apk/patch_fex_backend.py out/apk/decoded
+          python3 bionic/apk/patch_fex_backend.py out/apk/decoded --native-only
           python3 bionic/apk/patch_order_catalog_frontend.py out/apk/decoded
           java -Xmx5G -jar out/apk/apktool-2.12.1.jar b out/apk/decoded \
             -o out/apk/recompiled-smali.apk > out/apk/apktool-rebuild.log 2>&1 || { cat out/apk/apktool-rebuild.log; exit 1; }
@@ -383,26 +691,14 @@ jobs:
           set -euo pipefail
           bash bionic/apk/normalize_elf.sh out/bionic/stage/lib/arm64-v8a
 
-      - name: Preserve compact Bionic and single-glibc runtime
+      - name: Strip the native runtime before packaging
         shell: bash
         run: |
           set -euo pipefail
           NDK="$ANDROID_HOME/ndk/30.0.14904198"
           python3 bionic/apk/prepare_slim_native.py out/bionic/stage \
             --strip "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-          echo "BIONIC_NATIVE_DEBUG_STRIPPED; GLIBC_025_COMPACTED_DURING_ASSEMBLY"
-
-      - name: Normalize, strip and import the second validated Bachata FEX core
-        env:
-          EXPECTED_SOTC_REVISION: ${{ steps.core.outputs.sotc_revision }}
-        run: |
-          set -euo pipefail
-          test "$(cat out/sotc-stage/BIONIC_SOURCE_REVISION.txt)" = "$EXPECTED_SOTC_REVISION"
-          bash bionic/apk/normalize_elf.sh out/sotc-stage/lib/arm64-v8a
-          NDK="$ANDROID_HOME/ndk/30.0.14904198"
-          python3 bionic/apk/prepare_slim_native.py out/sotc-stage \
-            --strip "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-          python3 bionic/apk/import_sotc_core.py out/sotc-stage out/bionic/stage/lib/arm64-v8a
+          echo "BIONIC_NATIVE_DEBUG_STRIPPED; UNIFIED_NATIVE_STAGE_READY"
 
       - name: Integrate newly compiled native runtime into 0.2.7 APK
         run: |
@@ -416,6 +712,8 @@ jobs:
             --patched-classes8 out/apk/classes8-bionic.dex \
             --patched-classes4 out/apk/classes4-order-catalog.dex \
             --catalogue-helper-dex out/apk/order-catalog-dex/classes.dex \
+            --tlou-source out/tlou \
+            --iss-catalog out/iss/port/patches/InfamousSecondSon.xml \
             --revision "$(cat out/bionic/stage/BIONIC_SOURCE_REVISION.txt)"
           # Fail packaging (before P36 signing) if the name used by the
           # Android runtime installer still points at the previously extracted
@@ -509,10 +807,10 @@ jobs:
             --key "$KEY_PKCS8" --cert "$CERT" \
             --v1-signing-enabled true --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out out/apk/Bachata-S4Plus-v0.2.7-shadPS4-0.18.1-SOURCE-Bionic-P36.apk \
+            --out out/apk/Bachata-S4-Plus-FEX-Unificado.apk \
             out/apk/Bachata-S4Plus-Bionic-aligned.apk
           "$BT/apksigner" verify --verbose --print-certs \
-            out/apk/Bachata-S4Plus-v0.2.7-shadPS4-0.18.1-SOURCE-Bionic-P36.apk \
+            out/apk/Bachata-S4-Plus-FEX-Unificado.apk \
             | tee out/apk/apksigner-verification.txt
           signed_sha256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' out/apk/apksigner-verification.txt | head -n1)"
           if [[ "$signed_sha256" != "$EXPECTED_P36_SHA256" ]]; then
@@ -520,16 +818,16 @@ jobs:
             exit 5
           fi
           printf 'P36 original certificate SHA256: %s\n' "$EXPECTED_P36_SHA256" > out/apk/SIGNING-MODE.txt
-          sha256sum out/apk/Bachata-S4Plus-v0.2.7-shadPS4-0.18.1-SOURCE-Bionic-P36.apk > out/apk/SHA256SUMS
-          test -s out/apk/Bachata-S4Plus-v0.2.7-shadPS4-0.18.1-SOURCE-Bionic-P36.apk
+          sha256sum out/apk/Bachata-S4-Plus-FEX-Unificado.apk > out/apk/SHA256SUMS
+          test -s out/apk/Bachata-S4-Plus-FEX-Unificado.apk
           echo 'BIONIC_TEST_APK_P36_SIGNED_AND_VERIFIED'
 
       - name: Upload INSTALLABLE TEST APK (not another native-library ZIP)
         uses: actions/upload-artifact@v4
         with:
-          name: Bachata-S4Plus-REAL-shadPS4-0181-FEX-Bionic-P36-APK
+          name: Bachata-S4-Plus-FEX-Unificado
           path: |
-            out/apk/Bachata-S4Plus-v0.2.7-shadPS4-0.18.1-SOURCE-Bionic-P36.apk
+            out/apk/Bachata-S4-Plus-FEX-Unificado.apk
             out/apk/SHA256SUMS
             out/apk/SIGNING-MODE.txt
             out/apk/apksigner-verification.txt

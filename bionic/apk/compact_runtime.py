@@ -25,6 +25,7 @@ GLIBC_DROP = {
     "host/shadps4-arm64-023",
     "host/shadps4-arm64-024",
 }
+GLIBC_CORES = GLIBC_DROP | {GLIBC_KEEP}
 
 
 def runtime_identity(core_sha256: str, extra_updates: dict[str, bytes] | None = None) -> str:
@@ -44,6 +45,8 @@ def runtime_identity(core_sha256: str, extra_updates: dict[str, bytes] | None = 
 def compact_runtime(
     outer: zipfile.ZipFile, *, runtime_version: str,
     core_revision: str, core_sha256: str, extra_updates: dict[str, bytes] | None = None,
+    native_only: bool = False,
+    removed_patches: frozenset[str] = frozenset(),
 ) -> tuple[bytes, bytes]:
     """Change the *installer's* runtime identity when the native core changes.
 
@@ -71,22 +74,26 @@ def compact_runtime(
         raise ValueError("Unsupported runtime manifest files schema")
     recorded = {x.get("path") for x in files}
     extra_updates = extra_updates or {}
-    if (not set(extra_updates).issubset(recorded) or
-            set(extra_updates) & (GLIBC_DROP | {GUEST_BUILD_JSON, GUEST_BUILD_TXT})):
-        raise ValueError("Runtime catalogue updates must replace independently tracked files")
-    if not GLIBC_DROP.issubset(recorded) or GLIBC_KEEP not in recorded:
+    patch_xml = re.compile(r"(?:user/)?patches/bachata-official/[^/]+\.xml")
+    additions = set(extra_updates) - recorded
+    if (any(not patch_xml.fullmatch(path) for path in additions | set(removed_patches)) or
+            not removed_patches.issubset(recorded) or removed_patches.intersection(extra_updates) or
+            set(extra_updates) & (GLIBC_CORES | {GUEST_BUILD_JSON, GUEST_BUILD_TXT})):
+        raise ValueError("Runtime changes outside the bundled patch catalogue")
+    if not GLIBC_CORES.issubset(recorded):
         raise ValueError("All 4 original glibc variants must be in runtime manifest")
+    removed = (GLIBC_CORES if native_only else GLIBC_DROP) | removed_patches
     source = io.BytesIO(contents)
     output = io.BytesIO()
     guest_revision = "bionic-" + core_revision[:12]
-    new_label = "Bachata S4+ native Bionic shadPS4 0.18.1 + FEX; glibc 025 fallback"
+    new_label = "Bachata S4+ native Bionic shadPS4 0.18.1 + FEX"
     with zipfile.ZipFile(source, "r") as z_in, zipfile.ZipFile(output, "w", allowZip64=True) as z_out:
         names = set(z_in.namelist())
         if not GLIBC_DROP.issubset(names) or GLIBC_KEEP not in names:
             raise ValueError("All 4 original glibc executables must be in runtime ZIP")
         if not {GUEST_BUILD_JSON, GUEST_BUILD_TXT}.issubset(names):
             raise ValueError("Official guest-runtime identity metadata missing")
-        if not set(extra_updates).issubset(names):
+        if not (set(extra_updates) - additions).issubset(names) or additions & names:
             raise ValueError("Runtime catalogue update references a missing archive entry")
         guest_info = json.loads(z_in.read(GUEST_BUILD_JSON))
         # Preserve the original 'built' schema used by Kotlin diagnostics;
@@ -107,13 +114,16 @@ def compact_runtime(
         }
         changed_metadata.update(extra_updates)
         for info in z_in.infolist():
-            if info.filename in GLIBC_DROP:
-                print("GLIBC_OLD_BINARY_REMOVED", info.filename,
+            if info.filename in removed:
+                print("RUNTIME_ENTRY_REMOVED", info.filename,
                       "uncompressed", info.file_size, "compressed", info.compress_size)
                 continue
             z_out.writestr(copy.copy(info),
                            changed_metadata.get(info.filename, z_in.read(info.filename)))
-    manifest["files"] = [x for x in files if x.get("path") not in GLIBC_DROP]
+        for path in sorted(additions):
+            z_out.writestr(path, changed_metadata[path], compress_type=zipfile.ZIP_DEFLATED)
+    manifest["files"] = [x for x in files if x.get("path") not in removed]
+    manifest["files"].extend({"path": path} for path in sorted(additions))
     for item in manifest["files"]:
         path = item.get("path")
         if path in changed_metadata:
@@ -131,9 +141,9 @@ def compact_runtime(
     with zipfile.ZipFile(io.BytesIO(output.getvalue())) as z:
         if z.testzip() is not None:
             raise ValueError("Compacted glibc runtime ZIP failed CRC")
-        if GLIBC_DROP & set(z.namelist()):
+        if removed & set(z.namelist()):
             raise ValueError("Obsolete glibc executables still packaged")
-        if GLIBC_KEEP not in z.namelist():
+        if not native_only and GLIBC_KEEP not in z.namelist():
             raise ValueError("The only required glibc executable was lost")
         if "host/shadps4-arm64-fex" not in z.namelist():
             raise ValueError("Original glibc/FEX launch shim was lost")
@@ -149,6 +159,6 @@ def compact_runtime(
                 raise ValueError("Updated runtime file missing from archive: " + path)
     print("BIONIC_RUNTIME_REEXTRACTION_REQUIRED", "old", old_runtime_version,
           "new", runtime_version, "core", guest_revision)
-    print("SINGLE_GLIBC_025_READY", "originalZIP", len(contents),
+    print("BIONIC_ONLY_RUNTIME_READY" if native_only else "SINGLE_GLIBC_025_READY", "originalZIP", len(contents),
           "compactZIP", len(result), "manifestFiles", len(manifest["files"]))
     return result, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()

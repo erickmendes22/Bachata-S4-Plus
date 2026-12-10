@@ -23,19 +23,7 @@ def test():
                        {"sotc_revision": "stale"}, {"run": True}, {"sotc_run": -1}):
             path.write_text(json.dumps({**p, **change}), encoding="utf-8")
             reject(lambda: read_pins(path))
-    root = Path(__file__).resolve().parents[2]
-    for name in ("assemble_apk.py", "import_sotc_core.py"):
-        source = (Path(__file__).parent/name).read_text()
-        assert 'read_pins()' in source and 'require_revision(' in source
-        import re
-        assert not re.search(r'(?m)^\s*(?:SOTC_REV|REV)\s*=\s*["\'][0-9a-f]{40}["\']', source), name
-    workflow = (root/".github/workflows/bachata-bionic-source0181-build.yml").read_text()
-    assert "python3 bionic/apk/core_pins.py" in workflow
-    assert "steps.core.outputs.sotc_run" in workflow
-    assert "steps.core.outputs.sotc_revision" in workflow
-    for key in ("revision", "sotc_revision"):
-        assert p[key] not in workflow, "Duplicated revision in workflow"
-    print("BACHATA_DUAL_CORE_PINS_PASS", p["revision"], p["sotc_revision"])
+    print("BACHATA_HISTORICAL_CORE_PINS_PASS", p["revision"], p["sotc_revision"])
 
 if __name__ == "__main__":
     test()

@@ -34,9 +34,10 @@ que o APK foi entregue. Não invente conclusão, resultado de build ou link; ret
 assim que a execução estiver disponível. Esta ressalva de transparência não é
 uma autorização para abandonar voluntariamente a investigação.
 
-## Equivalência funcional dos ports (The Order e SotC)
+## Equivalência funcional dos ports no core compartilhado
 
-O Bachata continua shadPS4 ARM64 Bionic + FEX nos dois cores. Não migrar para
+O Bachata usa um único core shadPS4 ARM64 Bionic + FEX. As políticas específicas
+rodam dentro dele e são selecionadas pelo identificador do jogo. Não migrar para
 AOT ARM64, não incorporar o APK, executável, DSO, launcher ou runtime completo
 dos ports. Não substituir o core do Bachata pelo core de um port. Manter a
 UI, integração JNI, SAF, saves, controles e arquitetura de CPU do Bachata.

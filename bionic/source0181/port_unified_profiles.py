@@ -1,0 +1,122 @@
+"""Keep Android/FEX title differences within the shared source-built core."""
+from pathlib import Path
+import struct
+
+
+def apply(root: Path):
+    src = root / "src"
+
+    def edit(file, old, new, count=1):
+        path = src / file
+        content = path.read_text()
+        if content.count(old) != count:
+            raise ValueError(f"Unified profile anchor changed in {file}: {old[:90]!r}")
+        path.write_text(content.replace(old, new))
+
+    boot = "core/loader/tlou_boot_groups.h"
+    stub = bytes.fromhex("4d8b741f985048b807000000010000004939c65875065fe9")
+    stub += struct.pack("<i", 0xA625B0 - (0xC9FC61 + len(stub) + 4))
+    stub += bytes.fromhex("c39090")
+    assert len(stub) == 31
+    # Preserve low valid pointers in the unified address space. Only skip the
+    # proven sentinel. The original skip target restores rdi before the loop.
+    edit(boot, "inline constexpr int Profile", f"""inline int active_profile = 0;
+inline constexpr std::array<Patch, 2> animation111{{{{
+    {{0xA623D3, "4d8b741f98", "e889d82300"}},
+    {{0xC9FC61, "{'90' * 31}", "{stub.hex()}"}},
+}}}};
+inline constexpr int Profile""")
+    edit(boot, """bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
+    const std::span<const Patch> rows = profile == 100 ? std::span<const Patch>{v100} :
+        profile == 111 ? std::span<const Patch>{v111} : std::span<const Patch>{};""",
+         """bool ApplyRows(std::span<const Patch> rows, std::span<std::uint8_t> image, Mapped mapped) {""")
+    edit(boot, "} // namespace BachataTlouBoot", """template<class Mapped>
+bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
+    if (profile == 100) return ApplyRows(v100, image, mapped);
+    if (profile == 111) return ApplyRows(v111, image, mapped);
+    return false;
+}
+} // namespace BachataTlouBoot""")
+    module = "core/module.cpp"
+    edit(module, '#include "core/loader/tlou_boot_groups.h"',
+         '#include "core/loader/tlou_boot_groups.h"\n#include "common/bachata_compat_profile.h"')
+    edit(module, """    if (name == "eboot.bin" && source &&
+        Common::ElfInfo::Instance().GameSerial() == "CUSA00552") {""",
+         """    if (name == "eboot.bin" && source &&
+        BachataCompat::IsTlou(Common::ElfInfo::Instance().GameSerial())) {
+        BachataTlouBoot::active_profile = 0;""")
+    edit(module, """            const auto profile = BachataTlouBoot::Profile(tlou_digest);""",
+         """            const auto profile = BachataTlouBoot::Profile(tlou_digest);
+            BachataTlouBoot::active_profile = profile;""")
+    edit(module, """            const bool applied = BachataTlouBoot::Apply(profile,
+                std::span{reinterpret_cast<u8*>(base_virtual_addr), static_cast<size_t>(MemoryPatcher::g_eboot_image_size)}, mapped);""",
+         """            const std::span image{reinterpret_cast<u8*>(base_virtual_addr),
+                                  static_cast<size_t>(MemoryPatcher::g_eboot_image_size)};
+            const bool applied = BachataTlouBoot::Apply(profile, image, mapped);
+            if (profile == 111 &&
+                BachataTlouBoot::ApplyRows(BachataTlouBoot::animation111, image, mapped)) {
+                LOG_INFO(Loader, "BACHATA_PATCH_GROUP_APPLIED name=invalid-animation-output-pointer writes=2 expected=verified");
+            }""")
+
+    patcher = "common/memory_patcher.cpp"
+    edit(patcher, '#include "common/elf_info.h"',
+         '#include "common/elf_info.h"\n#include "common/bachata_title_ids.h"\n#include "core/loader/tlou_boot_groups.h"')
+    edit(patcher, "std::string CurrentAppVersion() {", """std::string CurrentAppVersion() {
+    if (BachataCompat::IsTlou(g_game_serial)) {
+        if (BachataTlouBoot::active_profile == 111) return "01.11";
+        if (BachataTlouBoot::active_profile == 100) return "01.00";
+    }""")
+    edit("common/memory_patcher.h", "    bool require_all_expected{false};",
+         "    bool require_all_expected{false};\n    bool require_verified_executable{false};\n    std::string resolution_group;")
+    edit(patcher, "    if (!version_matches) return reject(\"app version mismatch\");", """    if (!version_matches) return reject("app version mismatch");
+    if (def.require_verified_executable &&
+        (!BachataCompat::IsTlou(g_game_serial) || BachataTlouBoot::active_profile != 111))
+        return reject("unverified TLOU executable");
+    if (!def.resolution_group.empty()) {
+        for (const auto& name : choices.enabled) {
+            if (name != def.name && name.starts_with("Resolução interna "))
+                return reject("select one TLOU internal resolution");
+        }
+    }""")
+    for line in ('        def.require_all_expected = it->attribute("RequireAllExpected").as_bool(false);',
+                 "            def.require_all_expected = true;"):
+        indent = line[:len(line) - len(line.lstrip())]
+        edit(patcher, line, line + "\n" + indent +
+             'def.require_verified_executable = it->attribute("RequireVerifiedExecutable").as_bool(false);\n' +
+             indent + 'def.resolution_group = it->attribute("GuestResolution").value();')
+    edit(patcher, "        const bool version_matches = metadata_app_ver == app_version;",
+         """        const bool version_matches = metadata_app_ver == app_version;
+        if (!version_matches && it->attribute("StrictAppVersion").as_bool(false)) continue;""")
+
+    playgo = "core/libraries/playgo/bachata_installed_package.h"
+    edit(playgo, "#pragma once", '#pragma once\n#include "common/bachata_title_ids.h"')
+    edit(playgo, """    return serial=="CUSA00552"||serial=="CUSA00557"||
+           serial=="CUSA00004"||serial=="CUSA00223";""",
+         """    return BachataCompat::IsTlou(serial) || BachataCompat::IsIss(serial);""")
+
+    # The Android ports submit the mandatory wait directly when the cached
+    # value is insufficient. Vulkan still validates the exact requested tick.
+    edit("video_core/renderer_vulkan/vk_semaphore.cpp", """    // Update the GPU tick and try again
+    Refresh();
+    if (IsFree(tick)) {
+        return;
+    }""", """#ifndef __ANDROID__
+    Refresh();
+    if (IsFree(tick)) {
+        return;
+    }
+#endif""")
+
+    from port_sotc_page_owner import apply as page_owner
+    from port_sotc_staging_classes import apply as staging_classes
+    from port_sotc_stall_progress import apply as stall_progress
+    from port_sotc_fence_publication import apply as fence_publication
+    from port_sotc_load_flush import apply as load_flush
+
+    page_owner(root)
+    staging_classes(root)
+    # Fence integration keeps the existing current-core End-of-Pipe hook.
+    fence_publication(root)
+    stall_progress(root)
+    load_flush(root)
+    print("BACHATA_UNIFIED_PROFILES_APPLIED")
