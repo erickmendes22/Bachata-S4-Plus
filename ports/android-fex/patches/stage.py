@@ -108,8 +108,10 @@ static int patch_mapped(void* data, uint64_t offset, uint64_t size) {
     target.write_text(replace(target.read_text(), "-lbachata_port_saf ",
                               "-lbachata_port_saf -lbachata_patch_domain "))
     target = port / "android/bionic/verify_bionic.py"
-    target.write_text(replace(target.read_text(), "'libbachata_port_saf.so', 'libgow3cpu.so'",
-                              "'libbachata_port_saf.so', 'libbachata_patch_domain.so', 'libgow3cpu.so'"))
+    text = replace(target.read_text(), "'libbachata_port_saf.so', 'libgow3cpu.so'",
+                   "'libbachata_port_saf.so', 'libbachata_patch_domain.so', 'libgow3cpu.so'")
+    target.write_text(replace(text, "args.root/'lib/libbachata_port_saf.so']",
+                             "args.root/'lib/libbachata_port_saf.so', args.root/'lib/libbachata_patch_domain.so']"))
 
 
 def adapt_tools(port, staging, tools):
