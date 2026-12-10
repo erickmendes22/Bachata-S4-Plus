@@ -105,7 +105,7 @@ struct Liverpool {
  std::thread::id gpu_id=std::this_thread::get_id();
  std::mutex submit_mutex;std::condition_variable submit_cv;
  std::queue<std::function<void()>>command_queue;std::atomic<u64>num_commands{};
- bool draw_snapshot_valid=true;u64 drains{};std::function<void()>drain_check;
+ bool draw_snapshot_valid=true,cp_progress=false;u64 drains{};std::function<void()>drain_check;
  bool OnDrawThread()const{return draw_thread;}
  void DrainDrawQueue(){++drains;if(drain_check)drain_check();}
  template<bool wait_done=false>

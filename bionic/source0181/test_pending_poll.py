@@ -39,6 +39,9 @@ def make_program(root):
     unique = strip_includes((src / "common/unique_function.h").read_text())
     compat = src / "common/bachata_compat_profile.h"
     policy = strip_includes(compat.read_text()) if compat.exists() else ""
+    title_ids = src / "common/bachata_title_ids.h"
+    if title_ids.exists():
+        policy = '#include "common/bachata_title_ids.h"\n' + policy
     # A mutation can deliberately remove the helper's only consumer. Keep that
     # control executable so it fails a runtime contract, not an unused warning.
     policy += "\n[[maybe_unused]] " + function(scheduler, "static bool UsesTargetPendingPoll()")
