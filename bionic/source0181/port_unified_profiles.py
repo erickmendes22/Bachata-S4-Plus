@@ -72,12 +72,13 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     if (def.require_verified_executable &&
         (!BachataCompat::IsTlou(g_game_serial) || BachataTlouBoot::active_profile != 111))
         return reject("unverified TLOU executable");
-    if (!def.resolution_group.empty()) {
-        for (const auto& name : choices.enabled) {
-            if (name != def.name && name.starts_with("Resolução interna "))
-                return reject("select one TLOU internal resolution");
-        }
-    }""")
+    if (!def.resolution_group.empty() && choices.applied_internal_resolution)
+        return reject("select one TLOU internal resolution");""")
+    edit(patcher, "    std::unordered_set<std::string> ambiguous;",
+         "    std::unordered_set<std::string> ambiguous;\n    mutable bool applied_internal_resolution{};")
+    edit(patcher, '    LOG_INFO(Loader, "BACHATA_PATCH_GROUP_APPLIED name={} writes={} expected=verified",',
+         '''    if (!def.resolution_group.empty()) choices.applied_internal_resolution = true;
+    LOG_INFO(Loader, "BACHATA_PATCH_GROUP_APPLIED name={} writes={} expected=verified",''')
     for line in ('        def.require_all_expected = it->attribute("RequireAllExpected").as_bool(false);',
                  "            def.require_all_expected = true;"):
         indent = line[:len(line) - len(line.lstrip())]

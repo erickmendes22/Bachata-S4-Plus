@@ -4,6 +4,7 @@
 import argparse
 from pathlib import Path
 import re
+import sys
 
 
 SETTINGS_PACKAGE = "com/bachatas4/android/runtime/settings/"
@@ -60,8 +61,16 @@ if __name__ == "__main__":
     try:
         patched = patch_resolver(path.read_text(encoding="utf-8"))
         if args.native_only:
+            # Reuse the modern service request ABI already exercised by the
+            # verified TLOU APK, including its SAF mount and patch session.
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ports/apk-fex"))
+            from patch_runtime_entry import RUNTIME_REQUEST, SESSION, patch_request
+            request = args.decoded / RUNTIME_REQUEST
+            request_body = patch_request(request.read_text(encoding="utf-8"),
+                                         (args.decoded / SESSION).read_text(encoding="utf-8"))
             glibc = args.decoded / GLIBC_LAUNCHER
             glibc.write_text(disable_glibc(glibc.read_text(encoding="utf-8")), encoding="utf-8")
+            request.write_text(request_body, encoding="utf-8")
         path.write_text(patched, encoding="utf-8")
     except (OSError, ValueError) as exc:
         parser.exit(1, f"FEX backend integration: {exc}\n")
