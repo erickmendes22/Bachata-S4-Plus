@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Link the Bachata patch engine to the port's mapped game image."""
 import argparse
+import hashlib
 from pathlib import Path
 import runpy
 import shutil
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+
+from catalog import TEST_SELF, guarded_spans, port_catalog
 
 
 HERE = Path(__file__).resolve().parent
@@ -29,16 +32,24 @@ def adapt_engine(donor, staging):
         for source in (donor / "src/common").glob(f"{name}.*"):
             shutil.copyfile(source, common / source.name)
     guarded_groups(staging)
+    header = common / "memory_patcher.h"
+    header.write_text(replace(header.read_text(), "    bool require_all_expected{false};", """    bool require_all_expected{false};
+    bool require_verified_executable{false};
+    std::string guest_resolution;"""))
     source = common / "memory_patcher.cpp"
     text = source.read_text()
     for name in ("common/elf_info.h", "common/path_util.h", "core/emulator_state.h",
                  "core/file_format/psf.h", "core/memory.h"):
         text = replace(text, f'#include "{name}"\n', "")
     text = replace(text, '#include "memory_patcher.h"', '''#include <bit>
+#include <string_view>
 #include "common/types.h"
 #include "memory_patcher.h"
 std::string BachataPortAppVersion();
-bool BachataPortMapped(uint64_t offset, uint64_t size);''')
+bool BachataPortMapped(uint64_t offset, uint64_t size);
+bool BachataPortVerifiedExecutable();
+bool BachataPortCanApplyResolution(std::string_view resolution);
+void BachataPortSetResolution(std::string_view resolution);''')
     text = replace(text, '''    auto* param_sfo = Common::Singleton<PSF>::Instance();
     return std::string{param_sfo->GetString("APP_VER").value_or("Unknown version")};''',
                    "    return BachataPortAppVersion();")
@@ -50,6 +61,19 @@ bool BachataPortMapped(uint64_t offset, uint64_t size);''')
     text = text[:start] + "    const auto mapped = BachataPortMapped;\n" + text[end:]
     text = replace(text, "    return true;\n}\n\n} // namespace",
                    "    return BachataPortMapped(addr - eboot_start, len);\n}\n\n} // namespace")
+    text = replace(text, '        def.require_all_expected = it->attribute("RequireAllExpected").as_bool(false);', '''        def.require_all_expected = it->attribute("RequireAllExpected").as_bool(false);
+        def.require_verified_executable = it->attribute("RequireVerifiedExecutable").as_bool(false);
+        def.guest_resolution = it->attribute("GuestResolution").value();''')
+    text = replace(text, '            def.require_all_expected = true;', '''            def.require_all_expected = true;
+            def.require_verified_executable = it->attribute("RequireVerifiedExecutable").as_bool(false);
+            def.guest_resolution = it->attribute("GuestResolution").value();''')
+    text = replace(text, '    if (!version_matches) return reject("app version mismatch");', '''    if (!version_matches) return reject("app version mismatch");
+    if (def.require_verified_executable && !BachataPortVerifiedExecutable())
+        return reject("unverified TLOU executable");
+    if (!def.guest_resolution.empty() && !BachataPortCanApplyResolution(def.guest_resolution))
+        return reject("select only one supported guest resolution");''')
+    text = replace(text, '    LOG_INFO(Loader, "BACHATA_PATCH_GROUP_APPLIED name={} writes={} expected=verified",', '''    if (!def.guest_resolution.empty()) BachataPortSetResolution(def.guest_resolution);
+    LOG_INFO(Loader, "BACHATA_PATCH_GROUP_APPLIED name={} writes={} expected=verified",''')
     source.write_text(text)
     # Keep the stock save/state schema and atomic commit. Adapt its file device only.
     source = common / "patch_state.cpp"
@@ -116,6 +140,7 @@ static int patch_mapped(void* data, uint64_t offset, uint64_t size) {
 
 def adapt_tools(port, staging, tools):
     profiles = runpy.run_path(str(port / "android/tlou_patches.py"))
+    (staging / "tlou-01.11.xml").write_bytes(port_catalog(profiles))
     entries = []
     xml_files = {}
     known_profiles = {}
@@ -130,16 +155,19 @@ def adapt_tools(port, staging, tools):
             meta = ET.SubElement(root, "Metadata", Name=name, AppVer=version, AppElf="eboot.bin",
                                  isEnabled="true", RequireAllExpected="true")
             group = ET.SubElement(meta, "PatchList")
-            for address, expected, replacement in patches[name]:
+            for address, expected, replacement in guarded_spans(patches[name]):
                 ET.SubElement(group, "Line", Type="bytes", Address=hex(0x400000 + address),
-                              Expected=expected, Value=replacement or expected)
+                              Expected=expected, Value=replacement)
         xml = f"stability-{version}.xml"
         xml_files["stability/" + xml] = ET.tostring(root, encoding="utf-8")
         entries.extend(f'    StabilityProfile{{"{digest}", "{version}", "{xml}"}},\n' for digest in hashes)
         known_profiles.update(dict.fromkeys(hashes, version))
     (staging / "stability_profiles.h").write_text(
         "struct StabilityProfile { std::string_view hash, version, xml; };\n"
-        "constexpr std::array stability_profiles{\n" + "".join(entries) + "};\n")
+        "constexpr std::array stability_profiles{\n" + "".join(entries) +
+        "#ifdef BACHATA_PATCH_TEST_FIXTURE\n"
+        f'    StabilityProfile{{"{hashlib.sha256(TEST_SELF).hexdigest()}", "01.11", "stability-01.11.xml"}},\n'
+        "#endif\n};\n")
     # Device preparation only links the game. Run the three official scripts in the same
     # interpreter so stopping the Android session leaves no write-capable subprocess behind.
     name = "source/android/tlou_bionic.py"

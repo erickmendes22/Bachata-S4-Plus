@@ -16,6 +16,8 @@
 
 namespace {
 std::string app_version;
+std::string guest_resolution;
+bool verified_executable;
 BachataPatchMapped validate_range;
 void* range_context;
 
@@ -88,6 +90,22 @@ bool BachataPortMapped(uint64_t offset, uint64_t size) {
     return validate_range && validate_range(range_context, offset, size) != 0;
 }
 
+bool BachataPortVerifiedExecutable() { return verified_executable; }
+
+bool BachataPortCanApplyResolution(std::string_view resolution) {
+    return guest_resolution.empty() &&
+           (resolution == "1280x720" || resolution == "960x540" || resolution == "640x360");
+}
+
+void BachataPortSetResolution(std::string_view resolution) {
+    guest_resolution = resolution;
+    setenv("TLOU_UNIFIED_GUEST_UI", "1", 1);
+    setenv("TLOU_EXPECT_SCENE_SIZE", guest_resolution.c_str(), 1);
+    setenv("TLOU_EXPECT_HOST_SCENE", guest_resolution.c_str(), 1);
+    setenv("GOW3_MOVIE_SIZE", guest_resolution.c_str(), 1);
+    std::fprintf(stderr, "BACHATA_PORT_RESOLUTION internal=%s source=guarded-xml\n", guest_resolution.c_str());
+}
+
 extern "C" void bachata_apply_port_patches(void* image, uint64_t size, const char* app0,
                                           BachataPatchMapped mapped, void* context) {
     if (!app0 || !image || !size) return;
@@ -99,6 +117,8 @@ extern "C" void bachata_apply_port_patches(void* image, uint64_t size, const cha
             return;
         }
         const auto* stability = stability_profile(game);
+        verified_executable = stability != nullptr;
+        guest_resolution.clear();
         if (stability && version != stability->version) {
             std::fprintf(stderr, "PATCH_SESSION_APPVER sfo=%s executable=%s\n", version.c_str(),
                          std::string(stability->version).c_str());
@@ -116,7 +136,17 @@ extern "C" void bachata_apply_port_patches(void* image, uint64_t size, const cha
         range_context = context;
         const auto session = setting("BACHATA_MANAGED_PATCH_SESSION");
         if (!session.empty()) {
-            MemoryPatcher::ApplyManagedSessionFile(session, setting("BACHATA_PATCH_STORAGE"), title, version);
+            const auto config = PatchSession::LoadFromFile(session);
+            const auto storage = setting("BACHATA_PATCH_STORAGE");
+            if (config.ok && config.config.enabled_patch_ids.empty()) {
+                const auto repository = storage / "patches/repository" / config.config.repository_id;
+                if (PatchSession::Validate(config.config, repository, title, version) == PatchSession::RejectReason::None)
+                    legacy(setting("BACHATA_PATCH_RUNTIME"), title);
+                else
+                    MemoryPatcher::ApplyManagedSessionFile(session, storage, title, version);
+            } else {
+                MemoryPatcher::ApplyManagedSessionFile(session, storage, title, version);
+            }
         } else {
             legacy(setting("BACHATA_PATCH_RUNTIME"), title);
         }

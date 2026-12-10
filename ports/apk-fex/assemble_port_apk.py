@@ -7,7 +7,11 @@ import io
 import json
 from pathlib import Path
 import re
+import sys
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "android-fex/patches"))
+from catalog import merge_runtime_catalog
 
 BASE_HASH = "35c6fad39430e54aba561877953323e03b322a589a44442931317450e0b952d8"
 NATIVE_ROOT = "lib/arm64-v8a/"
@@ -35,7 +39,7 @@ def json_bytes(value) -> bytes:
     return (json.dumps(value, indent=2) + "\n").encode()
 
 
-def runtime_assets(base, source, probe):
+def runtime_assets(base, source, probe, port_catalog):
     metadata = json.loads(base.read("assets/runtime/manifest.json"))
     payload = io.BytesIO()
     identity = {
@@ -51,24 +55,34 @@ def runtime_assets(base, source, probe):
     }
     # Remove emulator executables from the historical Linux runtime. Keep the
     # helpers needed by the existing Android frontend, installer and Vulkan UI.
-    def old_guest(name):
+    def outdated(name):
         return (name.startswith("host/shadps4-arm64-") and name != PORTED_RUNTIME
                 or name == "host/lib020-saf.so"
-                or name == "usr/share/bachata/shadps4-arm64-fex-needed.txt")
+                or name == "usr/share/bachata/shadps4-arm64-fex-needed.txt"
+                or name in obsolete_catalog)
     with zipfile.ZipFile(io.BytesIO(base.read("assets/runtime/runtime.zip"))) as previous:
+        catalog, obsolete_catalog = merge_runtime_catalog(previous, port_catalog)
+        patched.update(catalog)
         with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as runtime:
+            original_names = set(previous.namelist())
             for info in previous.infolist():
-                if old_guest(info.filename):
+                if outdated(info.filename):
                     continue
                 data = patched.get(info.filename)
                 if data is not None:
                     runtime.writestr(info, data)
                 else:
                     runtime.writestr(info, previous.read(info))
-    metadata["runtimeVersion"] = "bachata-tlou-port-fex-" + sha(probe)[:16]
-    metadata["files"] = [entry for entry in metadata["files"] if not old_guest(entry["path"])]
+            for name in sorted(patched.keys() - original_names):
+                runtime.writestr(name, patched[name])
+    package_content = probe + b"".join(catalog[name] for name in sorted(catalog))
+    metadata["runtimeVersion"] = "bachata-tlou-port-fex-" + sha(package_content)[:16]
+    metadata["files"] = [entry for entry in metadata["files"] if not outdated(entry["path"])]
     entries = {entry["path"]: entry for entry in metadata["files"]}
     for name, data in patched.items():
+        if name not in entries:
+            entries[name] = {"path": name}
+            metadata["files"].append(entries[name])
         entries[name].update(size=len(data), sha256=sha(data))
     for component in metadata["components"]:
         if component["name"] == "fex":
@@ -123,7 +137,8 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
         base_dex = {n for n in base.namelist() if re.fullmatch(r"classes[0-9]*\.dex", n)}
         if base_dex != EXPECTED_DEX:
             raise ValueError("Unexpected original multi-dex layout")
-        runtime, manifest = runtime_assets(base, source, libraries["libbachata_tlou_probe.so"])
+        runtime, manifest = runtime_assets(base, source, libraries["libbachata_tlou_probe.so"],
+                                           (stage / "tlou-01.11.xml").read_bytes())
         replacements["assets/runtime/runtime.zip"] = runtime
         replacements["assets/runtime/manifest.json"] = manifest
         native_manifest = json.loads(base.read("assets/runtime/native-runtime.json"))

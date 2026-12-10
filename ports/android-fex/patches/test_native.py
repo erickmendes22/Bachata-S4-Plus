@@ -11,9 +11,11 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
+from catalog import TEST_SELF
 
-def psf():
-    items = (b"TITLE_ID\0", b"CUSA00556\0", b"APP_VER\0", b"01.00\0")
+
+def psf(title="CUSA00556", version="01.00"):
+    items = (b"TITLE_ID\0", title.encode() + b"\0", b"APP_VER\0", version.encode() + b"\0")
     keys = 20 + 2 * 16
     table = keys + len(items[0]) + len(items[2])
     return (struct.pack("<4sIIII", b"\0PSF", 0x101, keys, table, 2)
@@ -80,3 +82,80 @@ with tempfile.TemporaryDirectory() as directory:
     assert image[address] == b"\0"
 
 print("Stock TLOU patch wrote guest memory only for the Bachata selection, actual version, hash and mapping")
+
+
+catalog = ET.parse(sys.argv[3]).getroot()
+ET.SubElement(ET.SubElement(catalog, "TitleID"), "ID").text = "CUSA00552"
+groups = catalog.findall("Metadata")
+assert len(groups) == 13 and all(m.get("AppVer") == "01.11" for m in groups)
+resolutions = [m for m in groups if m.get("GuestResolution")]
+
+
+def writes(group):
+    for line in group.findall("./PatchList/Line"):
+        yield (int(line.get("Address"), 16) - 0x400000,
+               bytes.fromhex(line.get("Expected")), bytes.fromhex(line.get("Value")))
+
+
+image = ctypes.create_string_buffer(max(offset + len(expected) for group in groups
+                                        for offset, expected, _ in writes(group)))
+mapped = mapped_callback(lambda _, offset, length: offset + length <= len(image))
+libc = ctypes.CDLL(None)
+libc.getenv.argtypes = [ctypes.c_char_p]
+libc.getenv.restype = ctypes.c_char_p
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "sce_sys").mkdir()
+    (root / "sce_sys/param.sfo").write_bytes(psf("CUSA00552", "01.11"))
+    executable = root / "eboot.bin"
+    executable.write_bytes(TEST_SELF)
+    legacy = root / "user/patches/bachata-official"
+    legacy.mkdir(parents=True)
+    xml = legacy / "TheLastOfUsRemastered_CUSA00552.xml"
+    os.environ["BACHATA_PATCH_RUNTIME"] = directory
+
+    def start(selected, corrupt=None):
+        for group in groups:
+            group.set("isEnabled", str(group in selected).lower())
+            for offset, before, _ in writes(group):
+                image[offset:offset + len(before)] = before
+        if corrupt is not None:
+            image[corrupt] = bytes([image[corrupt][0] ^ 0x01])
+        xml.write_bytes(ET.tostring(catalog))
+        for key in ("GOW3_MOVIE_SIZE", "TLOU_EXPECT_SCENE_SIZE"):
+            os.putenv(key, "1920x1080")
+        apply(image, len(image), os.fsencode(root), mapped, None)
+
+    for group in groups:
+        start([group])
+        for offset, _, after in writes(group):
+            assert image[offset:offset + len(after)] == after, group.get("Name")
+        requested = group.get("GuestResolution", "1920x1080").encode()
+        assert libc.getenv(b"TLOU_EXPECT_SCENE_SIZE") == requested, group.get("Name")
+        assert libc.getenv(b"GOW3_MOVIE_SIZE") == requested, group.get("Name")
+
+    selected = [resolutions[0], *[group for group in groups if group not in resolutions]]
+    start(selected)
+    for group in selected:
+        for offset, _, after in writes(group):
+            assert image[offset:offset + len(after)] == after, group.get("Name")
+
+    start(resolutions)
+    assert libc.getenv(b"TLOU_EXPECT_SCENE_SIZE") == b"1280x720"
+    for offset, _, after in writes(resolutions[0]):
+        assert image[offset:offset + len(after)] == after
+
+    group = resolutions[0]
+    last_offset, _, _ = list(writes(group))[-1]
+    start([group], corrupt=last_offset)
+    for offset, before, _ in list(writes(group))[:-1]:
+        assert image[offset:offset + len(before)] == before
+    assert libc.getenv(b"TLOU_EXPECT_SCENE_SIZE") == b"1920x1080"
+
+    executable.write_bytes(b"unverified alternate SELF")
+    start([group])
+    for offset, before, _ in writes(group):
+        assert image[offset:offset + len(before)] == before
+
+print("All 13 Bachata TLOU 01.11 XML choices applied in memory, including all resolution and movie modes")

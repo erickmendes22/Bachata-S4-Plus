@@ -156,9 +156,10 @@ jobs:
           patch_cpp=("$engine"/src/common/*.cpp "$patch_sources/port_patches.cpp"
                      "$donor/externals/pugixml/src/pugixml.cpp")
           host_java="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
-          c++ -std=c++23 -O2 -fPIC -shared "${includes[@]}" -I"$host_java/include" \
+          c++ -std=c++23 -O2 -fPIC -shared -DBACHATA_PATCH_TEST_FIXTURE "${includes[@]}" -I"$host_java/include" \
             -I"$host_java/include/linux" "${patch_cpp[@]}" -o "$engine/libpatch-test.so"
-          python3 "$patch_sources/test_native.py" "$engine/libpatch-test.so" "$base_apk"
+          python3 "$patch_sources/test_native.py" "$engine/libpatch-test.so" "$base_apk" "$engine/tlou-01.11.xml"
+          cp "$engine/tlou-01.11.xml" "$stage/"
           "$llvm/aarch64-linux-android30-clang++" -std=c++23 -O2 -fPIC -shared "${includes[@]}" \
             "${patch_cpp[@]}" -Wl,-soname,libbachata_patch_domain.so -Wl,--no-undefined \
             -lc++_shared -o "$work/lib/libbachata_patch_domain.so"
@@ -197,6 +198,7 @@ jobs:
           cd out/port-apk
           python3 ../../ports/apk-fex/assemble_port_apk.py frontend.apk stage frontend-rebuilt.apk \
             unsigned.apk --revision "$GITHUB_SHA"
+          python3 ../../ports/android-fex/patches/test_catalog.py unsigned.apk
       - name: Sign with the original Bachata Plus P36 certificate
         env:
           BACHATA_P36_PRIVATE_KEY: ${{ secrets.BACHATA_P36_PRIVATE_KEY }}
@@ -217,7 +219,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX-SAF-Stall.apk
+          name=Bachata-Plus-TLOU-Port-FEX-SAF-0111.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -225,9 +227,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-Stall
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-0111
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Stall.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-0111.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error
