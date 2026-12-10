@@ -34,7 +34,10 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                 assert files[file]["sha256"] == hashlib.sha256(data).hexdigest()
                 root = ET.fromstring(data)
                 supported = [p for p in root.findall("Metadata") if p.get("Author") == AUTHOR]
-                assert len(supported) == 13 and all(p.get("AppVer") == "01.11" for p in supported), title
+                assert len(supported) == 15 and all(p.get("AppVer") == "01.11" for p in supported), title
+                assert not any(p.get("Name") == "Remove 2-second frame time assert"
+                               and p.get("AppVer") in ("01.00", "01.11")
+                               for p in root.findall("Metadata")), title
                 assert all(p.get("RequireAllExpected") == p.get("RequireVerifiedExecutable") == "true"
                            and p.get("isEnabled") == "false" for p in supported), title
                 assert {p.get("GuestResolution") for p in supported} == {"1280x720", "960x540", "640x360", None}

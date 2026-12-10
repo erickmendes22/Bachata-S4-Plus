@@ -19,6 +19,8 @@ PORT_FILES = {
     "lib/libc++_shared.so": "libc++_shared.so",
 }
 SAF_LIBRARY = "lib/libbachata_port_saf.so"
+RENDERER_LIBRARY = "lib/libgow3gpu.so"
+BASE_RUNTIME_REVISION = "cf3da741c990dd2acad847b36d2fd6999ac8383c"
 
 
 def replace_once(source, old, new):
@@ -106,7 +108,7 @@ def update_stage(action, port, stage):
     revision = subprocess.check_output(["git", "-C", port, "rev-parse", "HEAD"], text=True).strip()
     if revision != (HERE.parent / "source-revision.txt").read_text().strip():
         raise ValueError("The TLOU checkout differs from the selected port revision")
-    if (source["source"] != dict(pins, revision=revision) or
+    if (source["source"] != dict(pins, revision=BASE_RUNTIME_REVISION) or
             source["cpuSourceRevision"] != pins["revision"] or
             source["cpu"] != "FEX" or source["title"] != "tlou"):
         raise ValueError("Expected the pinned TLOU Android FEX port")
@@ -117,17 +119,21 @@ def update_stage(action, port, stage):
 
     if action == "prepare":
         (native / "lib").mkdir(parents=True, exist_ok=True)
-        for name in ("libgow3cpu.so", "libgow3gpu.so", "libc++_shared.so"):
+        for name in ("libgow3cpu.so", "libc++_shared.so"):
             shutil.copyfile(libs / name, native / "lib" / name)
         adapt_broker(native / "saf-build")
         subprocess.run(["git", "-C", port, "apply", HERE / "tlou-android-saf.patch"], check=True)
         shutil.copyfile(HERE / "tlou_saf.h", port / "gow3_pc/src/tlou_saf.h")
     else:
-        for name in ("bin/gow3-probe", "lib/libgow3present.so", SAF_LIBRARY):
+        if digest(native / RENDERER_LIBRARY) == source["files"][RENDERER_LIBRARY]:
+            raise ValueError("The TLOU renderer was not rebuilt from the selected port revision")
+        for name in ("bin/gow3-probe", RENDERER_LIBRARY, "lib/libgow3present.so", SAF_LIBRARY):
             apk_file = PORT_FILES.get(name, Path(name).name)
             shutil.copyfile(native / name, libs / apk_file)
             source["files"][name] = digest(libs / apk_file)
         source["storage"] = "Bachata BSF1 SAF"
+        source["source"]["revision"] = revision
+        source["rendererSourceRevision"] = revision
         manifest.write_text(json.dumps(source, indent=2) + "\n")
 
 

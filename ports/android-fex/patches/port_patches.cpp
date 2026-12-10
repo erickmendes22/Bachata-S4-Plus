@@ -103,6 +103,7 @@ void BachataPortSetResolution(std::string_view resolution) {
     setenv("TLOU_EXPECT_SCENE_SIZE", guest_resolution.c_str(), 1);
     setenv("TLOU_EXPECT_HOST_SCENE", guest_resolution.c_str(), 1);
     setenv("GOW3_MOVIE_SIZE", guest_resolution.c_str(), 1);
+    setenv("TLOU_MOVIE_NV12_LAYOUT", "1", 1);
     std::fprintf(stderr, "BACHATA_PORT_RESOLUTION internal=%s source=guarded-xml\n", guest_resolution.c_str());
 }
 
@@ -151,7 +152,14 @@ extern "C" void bachata_apply_port_patches(void* image, uint64_t size, const cha
             legacy(setting("BACHATA_PATCH_RUNTIME"), title);
         }
         const auto builtins = setting("BACHATA_PORT_STABILITY");
-        if (stability && !builtins.empty()) MemoryPatcher::ApplyLegacyPatchesFromXML(builtins / stability->xml);
+        if (stability && !builtins.empty()) {
+            const auto profile_version = std::string(stability->version);
+            MemoryPatcher::ApplyLegacyPatchesFromXML(builtins / ("stability-" + profile_version + ".xml"));
+            const auto* jobs = std::getenv("BACHATA_PORT_JOB_SLEEP");
+            if (jobs && std::string_view(jobs) == "1") {
+                MemoryPatcher::ApplyLegacyPatchesFromXML(builtins / ("jobs-" + profile_version + ".xml"));
+            }
+        }
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "PATCH_SESSION_REJECTED reason=%s\n", failure.what());
     }

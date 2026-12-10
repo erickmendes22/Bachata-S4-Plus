@@ -100,6 +100,8 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
     source = json.loads((stage / "assets/port-fex/tlou-source.json").read_bytes())
     if source["cpu"] != "FEX" or source["title"] != "tlou" or source.get("storage") != "Bachata BSF1 SAF":
         raise ValueError("The Android stage does not contain the TLOU FEX port with Bachata folder access")
+    if source.get("rendererSourceRevision") != source["source"]["revision"]:
+        raise ValueError("The packaged renderer must come from the selected port revision")
     libraries = {name: (stage / NATIVE_ROOT / name).read_bytes()
                  for name in set(PORT_FILES) | EXTRA_LIBRARIES}
     for name, provenance_path in PORT_FILES.items():
@@ -127,6 +129,8 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
     replacements["assets/port-fex/package.json"] = json_bytes({
         "packageRevision": revision,
         "nativePortRevision": source["source"]["revision"],
+        "rendererSourceRevision": source["rendererSourceRevision"],
+        "cpuSourceRevision": source["cpuSourceRevision"],
         "cpu": "FEX",
         "storage": source["storage"],
         "scope": "The Last of Us Remastered Android port",

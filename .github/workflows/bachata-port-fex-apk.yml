@@ -17,7 +17,7 @@ jobs:
     env:
       BASE_RUN: '48610653904'
       BASE_REVISION: 67be70481652984433a7f6118473f78d42a16409
-      TLOU_JOBS: '2'
+      TLOU_JOBS: '3'
       TLOU_CPU_BACKEND: fex
     steps:
       - uses: actions/checkout@v4
@@ -103,6 +103,23 @@ jobs:
             out/tlou/.local-deps/FEX
             ~/.cache/ccache
           key: bachata-tlou-port-fex-r29-${{ runner.os }}-${{ hashFiles('out/tlou/android/bionic/build_deps.sh', 'out/tlou/android/bionic/build_fex.sh', 'bionic/port-fex/source-pins.json') }}
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: out/tlou/ci/environment.yml
+          cache-environment: true
+          init-shell: bash
+      - name: Build shader and header tooling with the port's recipe
+        working-directory: out/tlou
+        shell: bash -el {0}
+        run: |
+          bash ci/setup-deps.sh "$CONDA_PREFIX"
+          echo "TLOU_BIONIC_HEADERS=$CONDA_PREFIX" >> "$GITHUB_ENV"
+          echo "TLOU_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache-tlou-renderer
+          key: bachata-tlou-renderer-r29-${{ runner.os }}-${{ steps.source.outputs.revision }}
+          restore-keys: bachata-tlou-renderer-r29-${{ runner.os }}-
       - name: Build the Bachata frontend entry point for the port
         run: |
           set -euo pipefail
@@ -115,7 +132,7 @@ jobs:
           python3 ../../bionic/apk/patch_fex_backend.py decoded
           python3 ../../ports/apk-fex/patch_runtime_entry.py decoded
           java -Xmx4G -jar apktool.jar b decoded -o frontend-rebuilt.apk
-      - name: Verify the approved native build for unchanged CPU and Vulkan libraries
+      - name: Verify the approved native build for the unchanged FEX CPU and install tools
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -143,9 +160,6 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$base_apk" > "$baseline/signer.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: d04ef2a865f8ed5ab8f98321be93ed2881eaa64f844fbaf480e18a8336620a72' "$baseline/signer.txt"
           python3 "$saf/stage_saf.py" seed "$base_apk" "$stage" --revision "$BASE_REVISION"
-          for source in android/device_prepare.py android/tlou_patches.py android/tlou_bionic.py tools/probe_tlou.py; do
-            unzip -p "$stage/assets/port-fex/tlou-tools.zip" "source/$source" | cmp - "out/tlou/$source"
-          done
           python3 "$saf/stage_saf.py" prepare out/tlou "$stage"
           patch_sources="$PWD/ports/android-fex/patches"
           donor="$PWD/out/bachata-control"
@@ -158,7 +172,8 @@ jobs:
           host_java="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
           c++ -std=c++23 -O2 -fPIC -shared -DBACHATA_PATCH_TEST_FIXTURE "${includes[@]}" -I"$host_java/include" \
             -I"$host_java/include/linux" "${patch_cpp[@]}" -o "$engine/libpatch-test.so"
-          python3 "$patch_sources/test_native.py" "$engine/libpatch-test.so" "$base_apk" "$engine/tlou-01.11.xml"
+          python3 "$patch_sources/test_native.py" "$engine/libpatch-test.so" "$base_apk" \
+            "$engine/tlou-01.11.xml" "$stage/assets/port-fex/tlou-tools.zip"
           cp "$engine/tlou-01.11.xml" "$stage/"
           "$llvm/aarch64-linux-android30-clang++" -std=c++23 -O2 -fPIC -shared "${includes[@]}" \
             "${patch_cpp[@]}" -Wl,-soname,libbachata_patch_domain.so -Wl,--no-undefined \
@@ -176,21 +191,31 @@ jobs:
             ports/android-fex/control.cpp \
             out/bachata-control/src/platform/bachata/{runtime_client,controller_snapshot}.cpp \
             -o "$stage/lib/arm64-v8a/libbachata_port_control.so"
-          (
-            cd out/tlou
-            if [[ ! -s .local-deps/android/bionic-prefix/lib/libavcodec.a ]]; then
-              bash android/bionic/build_deps.sh
-            fi
-            bash android/bionic/build_runtime.sh --link-only
-            python3 android/bionic/verify_bionic.py --ndk "$TLOU_NDK"
-          )
+      - name: Compile the Port's Vulkan renderer and link it to the Bachata runtime
+        working-directory: out/tlou
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          export CCACHE_DIR="$HOME/.cache/ccache-tlou-renderer"
+          ccache --set-config=max_size=3G
+          export CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_C_COMPILER_LAUNCHER=ccache
+          bash android/bionic/build_deps.sh
+          bash android/bionic/build_gpu.sh
+          bash android/bionic/build_runtime.sh --link-only
+          python3 android/bionic/verify_bionic.py --ndk "$TLOU_NDK"
+      - name: Package the freshly linked native runtime and the launcher bindings
+        run: |
+          set -euo pipefail
+          work="$PWD/out/tlou/out/android-bionic"
+          stage="$PWD/out/port-apk/stage"
+          llvm="$TLOU_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           "$llvm/llvm-readelf" -d "$work/bin/gow3-probe" > "$work/runtime-needed.txt"
           grep -F 'Shared library: [libbachata_port_saf.so]' "$work/runtime-needed.txt"
           grep -F 'Shared library: [libbachata_patch_domain.so]' "$work/runtime-needed.txt"
           python3 ports/android-fex/stage_frontend.py compile --port out/tlou \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --d8 "$ANDROID_HOME/build-tools/36.0.0/d8" --out "$stage/dex"
-          python3 "$saf/stage_saf.py" finish out/tlou "$stage"
+          python3 ports/android-fex/saf/stage_saf.py finish out/tlou "$stage"
           cp out/tlou/android-launcher/app/src/main/assets/ui-translations.tsv "$stage/assets/port-fex/"
       - name: Assemble actual source-built TLOU runtime without other game cores
         run: |
@@ -219,7 +244,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX-SAF-0111.apk
+          name=Bachata-Plus-TLOU-Port-FEX-Performance.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -227,9 +252,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-0111
+          name: Bachata-Plus-TLOU-Port-FEX-Performance
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-0111.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-Performance.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error

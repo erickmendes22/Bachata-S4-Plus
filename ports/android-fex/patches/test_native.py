@@ -87,7 +87,7 @@ print("Stock TLOU patch wrote guest memory only for the Bachata selection, actua
 catalog = ET.parse(sys.argv[3]).getroot()
 ET.SubElement(ET.SubElement(catalog, "TitleID"), "ID").text = "CUSA00552"
 groups = catalog.findall("Metadata")
-assert len(groups) == 13 and all(m.get("AppVer") == "01.11" for m in groups)
+assert len(groups) == 15 and all(m.get("AppVer") == "01.11" for m in groups)
 resolutions = [m for m in groups if m.get("GuestResolution")]
 
 
@@ -97,7 +97,13 @@ def writes(group):
                bytes.fromhex(line.get("Expected")), bytes.fromhex(line.get("Value")))
 
 
-image = ctypes.create_string_buffer(max(offset + len(expected) for group in groups
+builtins = []
+with zipfile.ZipFile(sys.argv[4]) as tools:
+    for name in ("stability-01.11.xml", "jobs-01.11.xml"):
+        data = tools.read("stability/" + name)
+        builtins.append((name, data, ET.fromstring(data).findall("Metadata")))
+builtin_groups = [group for _, _, patches in builtins for group in patches]
+image = ctypes.create_string_buffer(max(offset + len(expected) for group in groups + builtin_groups
                                         for offset, expected, _ in writes(group)))
 mapped = mapped_callback(lambda _, offset, length: offset + length <= len(image))
 libc = ctypes.CDLL(None)
@@ -120,11 +126,15 @@ with tempfile.TemporaryDirectory() as directory:
             group.set("isEnabled", str(group in selected).lower())
             for offset, before, _ in writes(group):
                 image[offset:offset + len(before)] = before
+        for group in builtin_groups:
+            for offset, before, _ in writes(group):
+                image[offset:offset + len(before)] = before
         if corrupt is not None:
             image[corrupt] = bytes([image[corrupt][0] ^ 0x01])
         xml.write_bytes(ET.tostring(catalog))
         for key in ("GOW3_MOVIE_SIZE", "TLOU_EXPECT_SCENE_SIZE"):
             os.putenv(key, "1920x1080")
+        os.unsetenv("TLOU_MOVIE_NV12_LAYOUT")
         apply(image, len(image), os.fsencode(root), mapped, None)
 
     for group in groups:
@@ -134,6 +144,7 @@ with tempfile.TemporaryDirectory() as directory:
         requested = group.get("GuestResolution", "1920x1080").encode()
         assert libc.getenv(b"TLOU_EXPECT_SCENE_SIZE") == requested, group.get("Name")
         assert libc.getenv(b"GOW3_MOVIE_SIZE") == requested, group.get("Name")
+        assert libc.getenv(b"TLOU_MOVIE_NV12_LAYOUT") == (b"1" if group in resolutions else None)
 
     selected = [resolutions[0], *[group for group in groups if group not in resolutions]]
     start(selected)
@@ -158,4 +169,18 @@ with tempfile.TemporaryDirectory() as directory:
     for offset, before, _ in writes(group):
         assert image[offset:offset + len(before)] == before
 
-print("All 13 Bachata TLOU 01.11 XML choices applied in memory, including all resolution and movie modes")
+    builtin_path = root / "stability"
+    builtin_path.mkdir()
+    for name, data, _ in builtins:
+        (builtin_path / name).write_bytes(data)
+    os.environ["BACHATA_PORT_STABILITY"] = str(builtin_path)
+    for verified, job_sleep in ((True, False), (True, True), (False, True)):
+        os.environ["BACHATA_PORT_JOB_SLEEP"] = "1" if job_sleep else "0"
+        executable.write_bytes(TEST_SELF if verified else b"unverified alternate SELF")
+        start([])
+        for builtin in builtin_groups:
+            expected_write = verified and (builtin.get("Name") != "job-sleep" or job_sleep)
+            for offset, before, after in writes(builtin):
+                assert image[offset:offset + len(before)] == (after if expected_write else before)
+
+print("All 15 Bachata TLOU 01.11 XML choices applied in memory, including all resolution and movie modes")

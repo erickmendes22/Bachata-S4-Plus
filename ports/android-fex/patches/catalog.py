@@ -19,6 +19,8 @@ EFFECTS = {
     "subsurface": ("Desativar espalhamento subsuperficial", "Simplifica a iluminação de superfícies como a pele."),
     "omni_light_shadows": ("Desativar sombras de luzes omni", "Mantém a iluminação das luzes omnidirecionais."),
     "spot_light_shadows": ("Desativar sombras de holofotes", "Mantém a iluminação dos holofotes."),
+    "distant_geometry_lod": ("Reduzir detalhes da geometria distante", "Usa modelos simplificados a distâncias menores."),
+    "ssr": ("Desativar reflexos em espaço de tela (SSR)", "Dispensa o passo que calcula reflexos a partir da imagem da cena."),
 }
 CHEATS = {
     "cheat_ammo": ("Munição infinita", "As armas continuam usando o sistema de recarga do jogo."),
@@ -108,6 +110,9 @@ def merge_runtime_catalog(runtime, additions):
             seen = set()
             for metadata in old[serial]:
                 selector = tuple(metadata.get(key) for key in ("Title", "Name", "Author", "AppVer", "AppElf"))
+                # The Port retains a real timeout with checked bytes on both versions.
+                if selector[1:3] == ("Remove 2-second frame time assert", "junminlee2004") and selector[3] in ("01.00", "01.11"):
+                    continue
                 if selector in seen:
                     continue
                 seen.add(selector)

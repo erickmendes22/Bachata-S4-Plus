@@ -222,6 +222,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         }
         String memoryProfile = TlouDevicePolicy.configureMemory(env, memory.totalMem, renderer);
         String compatibility = TlouDevicePolicy.configureA6xxCompatibility(env, renderer);
+        env.put("BACHATA_PORT_JOB_SLEEP", TlouDevicePolicy.usePatchedJobSleep(renderer) ? "1" : "0");
         String driverProfile = driver == null ? "" : driver.getParent().getFileName().toString();
         String profileId = driverProfile.toLowerCase(Locale.ROOT);
         // Bachata's stock Turnip V39 package is indexed by its archive digest.
@@ -236,6 +237,8 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         Files.writeString(output, "BACHATA_PORT_PROFILE direct-memory-report-mib="
                 + env.get("GOW3_DMEM_REPORT_MB") + " presentation=" + presentProfile
                 + " gpu-memory=" + memoryProfile + " gpu-compatibility=" + compatibility
+                + " guest-job-sleep=" + env.get("BACHATA_PORT_JOB_SLEEP")
+                + " readback-wake=" + env.get("GOW3_READBACK_WAKE")
                 + " warmup=" + (env.containsKey("TLOU_NO_BACKGROUND_WARMUP") ? "on-demand" : "default")
                 + " upscaler=" + env.get("GOW3_UPSCALER") + "\n", StandardOpenOption.APPEND);
     }

@@ -146,12 +146,12 @@ def adapt_tools(port, staging, tools):
     known_profiles = {}
     for version, hashes, patches, names in (
         ("01.00", [profiles["BASE_SELF_SHA256"]], profiles["BASE_PATCHES"],
-         ("null-component-transforms", "static-ray-hit-submesh-bounds")),
+         ("null-component-transforms", "static-ray-hit-submesh-bounds", "frame-timeout")),
         ("01.11", sorted(profiles["SELF_SHA256_111"]), profiles["BASE_PATCHES_111"],
-         ("invalid-animation-output-pointer",)),
+         ("invalid-animation-output-pointer", "frame-timeout")),
     ):
         root = ET.Element("Patch")
-        for name in names:
+        for name in (*names, "job-sleep"):
             meta = ET.SubElement(root, "Metadata", Name=name, AppVer=version, AppElf="eboot.bin",
                                  isEnabled="true", RequireAllExpected="true")
             group = ET.SubElement(meta, "PatchList")
@@ -159,14 +159,19 @@ def adapt_tools(port, staging, tools):
                 ET.SubElement(group, "Line", Type="bytes", Address=hex(0x400000 + address),
                               Expected=expected, Value=replacement)
         xml = f"stability-{version}.xml"
+        job_sleep = root.find("./Metadata[@Name='job-sleep']")
+        root.remove(job_sleep)
+        jobs = ET.Element("Patch")
+        jobs.append(job_sleep)
+        xml_files[f"stability/jobs-{version}.xml"] = ET.tostring(jobs, encoding="utf-8")
         xml_files["stability/" + xml] = ET.tostring(root, encoding="utf-8")
-        entries.extend(f'    StabilityProfile{{"{digest}", "{version}", "{xml}"}},\n' for digest in hashes)
+        entries.extend(f'    StabilityProfile{{"{digest}", "{version}"}},\n' for digest in hashes)
         known_profiles.update(dict.fromkeys(hashes, version))
     (staging / "stability_profiles.h").write_text(
-        "struct StabilityProfile { std::string_view hash, version, xml; };\n"
+        "struct StabilityProfile { std::string_view hash, version; };\n"
         "constexpr std::array stability_profiles{\n" + "".join(entries) +
         "#ifdef BACHATA_PATCH_TEST_FIXTURE\n"
-        f'    StabilityProfile{{"{hashlib.sha256(TEST_SELF).hexdigest()}", "01.11", "stability-01.11.xml"}},\n'
+        f'    StabilityProfile{{"{hashlib.sha256(TEST_SELF).hexdigest()}", "01.11"}},\n'
         "#endif\n};\n")
     # Device preparation only links the game. Run the three official scripts in the same
     # interpreter so stopping the Android session leaves no write-capable subprocess behind.
@@ -175,7 +180,10 @@ def adapt_tools(port, staging, tools):
         for item in original.infolist():
             if item.filename in ("source/android/tlou_patches.py", "source/tools/probe_tlou.py"):
                 continue
-            content = original.read(item)
+            if item.filename.startswith("source/"):
+                content = (port / item.filename.removeprefix("source/")).read_bytes()
+            else:
+                content = original.read(item)
             if item.filename == name:
                 text = content.decode()
                 start = text.index("def load_patch_module(")
