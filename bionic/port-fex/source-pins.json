@@ -1,0 +1,11 @@
+{
+  "tlou": {
+    "repository": "erickmendes22/tlou-remastered-android",
+    "revision": "62ea7591d184f6b8d63a87983446d49bf72f0b92",
+    "loader": "gow3_pc/src/probe.c",
+    "hle": "gow3_pc/src",
+    "renderer": "gow3_pc/gpu",
+    "prepare": "android/device_prepare.py",
+    "fexRevision": "fb925d6fc5cc8576bf0f9ae6978fc6d912485593"
+  }
+}

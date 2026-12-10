@@ -1,0 +1,79 @@
+name: Bachata Plus - Build FEX directly from Android port source
+on:
+  push:
+    branches: [work/bionic-wsi-fex-async-package-20261125]
+    paths:
+      - 'bionic/port-fex/**'
+      - '.github/workflows/bachata-port-fex-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tlou-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      TLOU_CPU_BACKEND: fex
+      TLOU_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read exact port source revisions
+        id: sources
+        run: |
+          set -euo pipefail
+          jq -r '.tlou | "repository=\(.repository)\nrevision=\(.revision)"' \
+            bionic/port-fex/source-pins.json >> "$GITHUB_OUTPUT"
+      - name: Checkout the Android port that supplies the loader, HLE and GPU
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.sources.outputs.repository }}
+          ref: ${{ steps.sources.outputs.revision }}
+          path: out/tlou
+          submodules: recursive
+          persist-credentials: false
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;29.0.14206865'
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: out/tlou/ci/environment.yml
+          cache-environment: true
+          init-shell: bash
+      - uses: actions/cache@v4
+        with:
+          path: |
+            out/tlou/.local-deps/android/bionic-prefix
+            out/tlou/.local-deps/android/bionic-src
+            out/tlou/.local-deps/android/bionic-build
+            out/tlou/.local-deps/FEX
+            ~/.cache/ccache
+          key: bachata-tlou-port-fex-r29-${{ runner.os }}-${{ hashFiles('out/tlou/android/bionic/build_deps.sh', 'out/tlou/android/bionic/build_fex.sh', 'bionic/port-fex/source-pins.json') }}
+          save-always: true
+      - name: Build host tooling with the port's recipe
+        shell: bash -el {0}
+        working-directory: out/tlou
+        run: |
+          set -euo pipefail
+          bash ci/setup-deps.sh "$CONDA_PREFIX"
+          echo "TLOU_BIONIC_HEADERS=$CONDA_PREFIX" >> "$GITHUB_ENV"
+          echo "TLOU_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Compile the TLOU port's Bionic runtime, FEX and Vulkan
+        shell: bash -el {0}
+        working-directory: out/tlou
+        run: bash android/bionic/build_runtime.sh
+      - name: Verify the actual FEX binary and port linker provenance
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          python3 out/tlou/android/bionic/verify_bionic.py --ndk "$TLOU_NDK" --root out/tlou/out/android-bionic
+          python3 bionic/port-fex/verify_tlou_origin.py --ndk "$TLOU_NDK" \
+            --source out/tlou --stage out/tlou/out/android-bionic
+      - name: Save the compiled port payload for integration testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: bachata-tlou-port-native-fex
+          path: |
+            out/tlou/out/android-bionic/bin/gow3-probe
+            out/tlou/out/android-bionic/lib/*.so
+            out/tlou/out/android-bionic/port-fex-source.json
+          if-no-files-found: error
