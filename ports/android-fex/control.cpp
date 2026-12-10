@@ -69,11 +69,13 @@ Java_ro_cobrabm_fexdroid_TlouPortSession_connectControl(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_ro_cobrabm_fexdroid_TlouPortSession_reportFirstFrame(
-    JNIEnv*, jclass, jlong opaque) {
+Java_ro_cobrabm_fexdroid_TlouPortSession_reportFrames(
+    JNIEnv*, jclass, jlong opaque, jboolean first, jlong frames) {
     auto* control = reinterpret_cast<RuntimeClient*>(opaque);
-    control->SendRunning();
-    control->SendFramePresented();
+    if (first && !control->SendRunning()) return;
+    for (jlong frame = 0; frame < frames; ++frame) {
+        if (!control->SendFramePresented()) return;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL

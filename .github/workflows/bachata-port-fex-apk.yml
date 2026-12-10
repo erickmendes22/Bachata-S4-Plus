@@ -48,6 +48,27 @@ jobs:
           path: out/tlou
           submodules: recursive
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zenithblue-oss/shadps4-arm64
+          ref: be6bc2e9c60799e071dd2fafa6216e8d80ec619c
+          path: out/bachata-control
+          sparse-checkout: src/platform/bachata
+          persist-credentials: false
+      - name: Verify the port's retail memory and Android device policies
+        run: |
+          set -euo pipefail
+          test_dir="$(mktemp -d)"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pthread -Iout/tlou/gow3_pc/src \
+            ports/android-fex/TlouRetailMemoryTest.c -o "$test_dir/tlou-retail"
+          session=ports/android-fex/java/ro/cobrabm/fexdroid/TlouPortSession.java
+          report="$(sed -nE 's/^[[:space:]]*env.put\("GOW3_DMEM_REPORT_MB", "([0-9]+)"\);$/\1/p' "$session")"
+          GOW3_DMEM_REPORT_MB="$report" "$test_dir/tlou-retail"
+          java_root=out/tlou/android-launcher/app/src
+          package=java/ro/cobrabm/fexdroid
+          javac -d "$test_dir" "$java_root/main/$package/TlouDevicePolicy.java" \
+            "$java_root/test/$package/TlouDevicePolicyTest.java"
+          java -cp "$test_dir" ro.cobrabm.fexdroid.TlouDevicePolicyTest
       - uses: actions/cache@v4
         with:
           path: |
@@ -103,6 +124,11 @@ jobs:
             -I"$work/saf-build" -Wl,-soname,libbachata_port_saf.so -Wl,--no-undefined \
             "$saf/tlou_saf.cpp" "$saf/saf_jni.cpp" "$work"/saf-build/*.cpp \
             -lc++_shared -o "$work/lib/libbachata_port_saf.so"
+          "$llvm/aarch64-linux-android30-clang++" -std=c++20 -O2 -Wall -Wextra -Werror \
+            -Wno-missing-field-initializers -shared -fPIC -Iout/bachata-control/src \
+            ports/android-fex/control.cpp \
+            out/bachata-control/src/platform/bachata/{runtime_client,controller_snapshot}.cpp \
+            -o "$stage/lib/arm64-v8a/libbachata_port_control.so"
           (
             cd out/tlou
             if [[ ! -s .local-deps/android/bionic-prefix/lib/libavcodec.a ]]; then
@@ -143,7 +169,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX-SAF-Conexao.apk
+          name=Bachata-Plus-TLOU-Port-FEX-SAF-Retail.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -151,9 +177,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-Conexao
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Retail
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Conexao.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Retail.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error

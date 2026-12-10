@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package ro.cobrabm.fexdroid;
 
+import android.app.ActivityManager;
 import android.content.Context;
+import android.hardware.display.DisplayManager;
+import android.util.DisplayMetrics;
+import android.view.Display;
 import android.view.Surface;
 import com.bachatas4.android.bridge.ExternalDirectRuntimeBridge;
 import com.bachatas4.android.runtime.process.RuntimeProcessHandle;
@@ -36,7 +40,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     private final CountDownLatch stopped = new CountDownLatch(1);
 
     private static native long connectControl(String socket, String pad);
-    private static native void reportFirstFrame(long handle);
+    private static native void reportFrames(long handle, boolean first, long frames);
     private static native void disconnectControl(long handle, int exitCode);
     private static native String stageSafBoot(String socket, String token, String hint, String output);
 
@@ -46,12 +50,17 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         Thread monitor = new Thread(() -> {
             int cause = -1;
             try {
-                while (!child.waitFor(20, TimeUnit.MILLISECONDS)) {
-                    if (Gow3Present.framesIfLoaded() == initialFrames) continue;
-                    reportFirstFrame(control);
-                    break;
-                }
-                cause = child.waitFor();
+                long previousFrames = initialFrames;
+                boolean exited;
+                do {
+                    exited = child.waitFor(20, TimeUnit.MILLISECONDS);
+                    long frames = Gow3Present.framesIfLoaded();
+                    if (frames > previousFrames) {
+                        reportFrames(control, previousFrames == initialFrames, frames - previousFrames);
+                        previousFrames = frames;
+                    }
+                } while (!exited);
+                cause = child.exitValue();
             } catch (InterruptedException cancelled) {
                 child.destroyForcibly();
                 Thread.currentThread().interrupt();
@@ -163,6 +172,47 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         }
     }
 
+    private static void configurePort(Context context, Map<String, String> env, Path output,
+                                      String driverName) throws IOException {
+        // The preparer builds the original 1080p game raster. Reuse its Android
+        // renderer settings for that raster, independent of the output surface.
+        PortSettings.environment(context, env, "original");
+        env.remove("TLOU_AOT_SPLIT_PRIME");
+        // GameActivity's retail memory contract prevents the devkit debug arena.
+        env.put("GOW3_DMEM_REPORT_MB", "4608");
+        env.put("GOW3_JITTER", "0");
+        env.put("GOW3_OBJECT_MOTION", "0");
+        env.put("GOW3_FSR1", "0");
+        env.put("GOW3_RCAS", "0");
+        env.put("TLOU_FRAME_SUMMARY", "1");
+
+        DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        env.put("GOW3_SCREEN_W", Integer.toString(Math.max(metrics.widthPixels, metrics.heightPixels)));
+        env.put("GOW3_SCREEN_H", Integer.toString(Math.min(metrics.widthPixels, metrics.heightPixels)));
+        DisplayManager displayManager = context.getSystemService(DisplayManager.class);
+        Display display = displayManager == null ? null : displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+        if (display != null) env.put("GOW3_DISPLAY_HZ", Integer.toString(Math.round(display.getRefreshRate())));
+        String presentProfile = TlouDevicePolicy.configureCompactPresent(env);
+
+        ActivityManager activityManager = context.getSystemService(ActivityManager.class);
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        if (activityManager != null) activityManager.getMemoryInfo(memory);
+        String renderer;
+        try {
+            renderer = BuiltinDrivers.renderer();
+        } catch (RuntimeException | LinkageError failure) {
+            android.util.Log.w("BachataPort", "Falha ao detectar o renderizador EGL", failure);
+            renderer = "";
+        }
+        String memoryProfile = TlouDevicePolicy.configureMemory(env, memory.totalMem, renderer);
+        String compatibility = TlouDevicePolicy.configureA6xxCompatibility(env, renderer);
+        TlouDevicePolicy.configureUbwcHint(env, "auto", renderer, env.get("GOW3_VULKAN_DRIVER"), driverName);
+        Files.writeString(output, "BACHATA_PORT_PROFILE direct-memory-report-mib="
+                + env.get("GOW3_DMEM_REPORT_MB") + " presentation=" + presentProfile
+                + " gpu-memory=" + memoryProfile + " gpu-compatibility=" + compatibility
+                + " upscaler=" + env.get("GOW3_UPSCALER") + "\n", StandardOpenOption.APPEND);
+    }
+
     public static RuntimeProcessHandle launch(Context context, RuntimeProcessRequest request, Surface surface) {
         if (!ACTIVE.compareAndSet(false, true))
             throw new IllegalStateException("Uma sessão do port já está em execução.");
@@ -209,12 +259,6 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             Path app0 = prepared.resolve("tlou-view");
             TlouApp0Assets.ensure(app0.toFile());
             Path user = Files.createDirectories(state.resolve("user"));
-            audio = new AudioBridge(fifo.toFile());
-            audio.start();
-            String status = Gow3Present.startForPort(surface, present.toString());
-            presenting = true;
-            if (!"present running".equals(status)) throw new IOException(status);
-
             List<String> args = new ArrayList<>(List.of(
                     nativeDir.resolve("libbachata_tlou_probe.so").toString(),
                     prepared.resolve("boot-linked.bin").toString(),
@@ -227,7 +271,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 args.add(patches.toString());
             }
 
-            ProcessBuilder runtime = new ProcessBuilder(args).directory(state.toFile())
+            ProcessBuilder runtime = new ProcessBuilder(args).directory(app0.toFile())
                     .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log));
             Map<String, String> env = runtime.environment();
             env.remove("BB_AOT");
@@ -237,8 +281,6 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             env.put("GOW3_ANDROID_INPUT", "1");
             env.put("GOW3_PAD_FILE", pad.toString());
             env.put("GOW3_PAD_QUIET", "1");
-            if (audio.awaitReady(5000)) env.put("GOW3_AUDIO_FIFO", fifo.toString());
-            else env.put("GOW3_AUDIO", "none");
             env.put("GOW3_PRESENT_SOCKET", present.toString());
             env.put("GOW3_GPU_USER_DIR", state.toString());
             env.put("TMPDIR", work.toString());
@@ -258,7 +300,16 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 Path driver = new File(driverDirectory, driverName).getCanonicalFile().toPath();
                 if (!Files.isRegularFile(driver)) throw new IOException("Driver Vulkan do Bachata indisponível.");
                 env.put("GOW3_VULKAN_DRIVER", driver.toString());
+                env.put("LD_LIBRARY_PATH", nativeDir + File.pathSeparator + driver.getParent());
             }
+            configurePort(context, env, output, driverName);
+            audio = new AudioBridge(fifo.toFile());
+            audio.start();
+            if (audio.awaitReady(5000)) env.put("GOW3_AUDIO_FIFO", fifo.toString());
+            else env.put("GOW3_AUDIO", "none");
+            String status = Gow3Present.startForPort(surface, present.toString());
+            presenting = true;
+            if (!"present running".equals(status)) throw new IOException(status);
             long initialFrames = Gow3Present.framesIfLoaded();
             return new TlouPortSession(runtime.start(), control, audio, work, initialFrames, ownsBroker);
         } catch (IOException | RuntimeException | InterruptedException problem) {

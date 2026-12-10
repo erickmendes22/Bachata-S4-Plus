@@ -92,9 +92,11 @@ public final class ExternalDirectRuntimeBridge {
         adapted = work / "Gow3Present.java"
         adapted.write_text(presenter.replace(marker, SURFACE_METHOD + "\n" + marker), encoding="utf-8")
         classes = work / "classes"
+        port_classes = ("AudioBridge", "TlouApp0Assets", "PortSettings", "TlouDevicePolicy",
+                        "BuiltinDrivers", "DriverArchive", "TlouLanguage")
         subprocess.run(["javac", "--release", "11", "-classpath", f"{android_jar}:{api_classes}",
-                        "-d", str(classes), str(adapted), str(original / "AudioBridge.java"),
-                        str(original / "TlouApp0Assets.java"),
+                        "-d", str(classes), str(adapted),
+                        *(str(original / f"{name}.java") for name in port_classes),
                         *map(str, sorted((HERE / "java" / PACKAGE).glob("*.java")))], check=True)
         jar = work / "bachata-port.jar"
         subprocess.run(["jar", "cf", str(jar), "-C", str(classes), "."], check=True)
