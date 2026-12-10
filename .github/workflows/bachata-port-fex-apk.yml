@@ -1,0 +1,101 @@
+name: Bachata Plus - Signed TLOU Android port FEX integration APK
+on:
+  push:
+    branches: [work/bionic-wsi-fex-async-package-20261125]
+    paths:
+      - 'ports/apk-fex/**'
+      - '.github/workflows/bachata-port-fex-apk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  assemble-port-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      BRIDGE_RUN: '48566205574'
+      BRIDGE_REVISION: 520c44b4abbaf8d89eeef933775c653af87aac87
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Build the Bachata frontend entry point for the port
+        run: |
+          set -euo pipefail
+          mkdir -p out/port-apk
+          cd out/port-apk
+          curl -fsSL --retry 3 'https://github.com/erickmendes22/Bachata-S4-Plus/releases/download/0.2.7/Bachata-S4-Plus-v0.2.7.apk' -o frontend.apk
+          echo '35c6fad39430e54aba561877953323e03b322a589a44442931317450e0b952d8  frontend.apk' | sha256sum -c
+          curl -fsSL --retry 3 'https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar' -o apktool.jar
+          java -Xmx4G -jar apktool.jar d -f -r frontend.apk -o decoded
+          python3 ../../bionic/apk/patch_fex_backend.py decoded
+          python3 ../../ports/apk-fex/patch_runtime_entry.py decoded
+          java -Xmx4G -jar apktool.jar b decoded -o frontend-rebuilt.apk
+      - name: Require the newly compiled port-specific Android bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 200); do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BRIDGE_RUN")"
+            test "$(jq -r .head_sha <<< "$run")" = "$BRIDGE_REVISION"
+            if [[ $(jq -r .status <<< "$run") == completed ]]; then
+              test "$(jq -r .conclusion <<< "$run")" = success
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: bachata-tlou-fex-android-bridge
+          path: out/port-apk/stage
+          run-id: ${{ env.BRIDGE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Assemble actual source-built TLOU runtime without other game cores
+        run: |
+          set -euo pipefail
+          cd out/port-apk
+          python3 ../../ports/apk-fex/assemble_port_apk.py frontend.apk stage frontend-rebuilt.apk \
+            unsigned.apk --revision "$GITHUB_SHA"
+      - name: Sign with the original Bachata Plus P36 certificate
+        env:
+          BACHATA_P36_PRIVATE_KEY: ${{ secrets.BACHATA_P36_PRIVATE_KEY }}
+          BACHATA_P36_CERT: ${{ secrets.BACHATA_P36_CERT }}
+        run: |
+          set -euo pipefail
+          cd out/port-apk
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          expected=d04ef2a865f8ed5ab8f98321be93ed2881eaa64f844fbaf480e18a8336620a72
+          umask 077
+          keys="$(mktemp -d)"
+          trap 'rm -rf "$keys"' EXIT
+          test -n "$BACHATA_P36_PRIVATE_KEY"
+          test -n "$BACHATA_P36_CERT"
+          printf '%s\n' "$BACHATA_P36_PRIVATE_KEY" > "$keys/original.pem"
+          printf '%s\n' "$BACHATA_P36_CERT" > "$keys/cert.pem"
+          cert_sha="$(openssl x509 -in "$keys/cert.pem" -outform DER | sha256sum | cut -d' ' -f1)"
+          test "$cert_sha" = "$expected"
+          openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
+          "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
+          name=Bachata-Plus-TLOU-Port-FEX.apk
+          "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
+          "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
+          digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
+          test "$digest" = "$expected"
+          sha256sum "$name" > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bachata-Plus-TLOU-Port-FEX-integration
+          path: |
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX.apk
+            out/port-apk/SHA256SUMS
+            out/port-apk/apksigner-verification.txt
+          if-no-files-found: error
+          compression-level: 0
