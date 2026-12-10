@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Stage Java bindings from the port and connect the Bachata Surface launcher."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+PACKAGE = Path("ro/cobrabm/fexdroid")
+PROCESS = Path("com/bachatas4/android/runtime/process")
+BRIDGE = Path("smali_classes8") / PROCESS / "BionicLaunchBridge.smali"
+LAUNCH_DESCRIPTOR = (
+    "(Landroid/content/Context;Lcom/bachatas4/android/runtime/process/RuntimeProcessRequest;"
+    "Landroid/view/Surface;)Lcom/bachatas4/android/runtime/process/RuntimeProcessHandle;"
+)
+OLD_LAUNCH = (
+    "    new-instance v1, Lcom/bachatas4/android/runtime/process/BionicLaunchBridge$launch$1;\n"
+)
+NEW_LAUNCH = (
+    "    invoke-static {p0, p1, v0}, Lro/cobrabm/fexdroid/TlouPortSession;->launch"
+    f"{LAUNCH_DESCRIPTOR}\n\n"
+    "    move-result-object v0\n\n"
+    "    return-object v0\n"
+)
+SURFACE_METHOD = """
+    public static synchronized String startForPort(Surface surface, String socket) {
+        String result = nativeStart(socket);
+        if ("present running".equals(result)) {
+            nativeSetFullscreen(false);
+            nativeSetSurface(surface);
+            used = true;
+        }
+        return result;
+    }
+"""
+ABI_STUBS = {
+    "RuntimeProcessHandle": """public interface RuntimeProcessHandle {
+        void destroy();
+        void destroyForcibly();
+        Integer getExitCode();
+        boolean isAlive();
+        boolean waitFor(long time, java.util.concurrent.TimeUnit unit) throws InterruptedException;
+    }""",
+    "RuntimeProcessRequest": """public abstract class RuntimeProcessRequest {
+        public abstract java.util.List<String> getArguments();
+        public abstract java.util.Map<String, String> getEnvironment();
+        public abstract java.nio.file.Path getOutputPath();
+        public abstract java.nio.file.Path getStorageRoot();
+        public abstract String getSocketPath();
+    }""",
+}
+
+
+def patch_launch(body: str) -> str:
+    if body.count(OLD_LAUNCH) != 1:
+        raise ValueError("Bachata 0.2.7 Bionic launch ABI changed")
+    start = body.index(OLD_LAUNCH)
+    end = body.index(".end method", start)
+    if "Native Bionic launch failed" not in body[start:end] and "T2G native Bionic launch failed" not in body[start:end]:
+        raise ValueError("Bachata Bionic launch body differs from the pinned release")
+    return body[:start] + NEW_LAUNCH + body[end:]
+
+
+def build_java(port: Path, android_jar: Path, d8: Path, output: Path) -> None:
+    original = port / "android-launcher/app/src/main/java" / PACKAGE
+    with tempfile.TemporaryDirectory(prefix="bachata-port-java-") as temp:
+        work = Path(temp)
+        api = work / "api" / PROCESS
+        api.mkdir(parents=True)
+        for name, stub in ABI_STUBS.items():
+            (api / (name + ".java")).write_text(
+                "package com.bachatas4.android.runtime.process;\n" + stub + "\n", encoding="utf-8"
+            )
+        api_classes = work / "api-classes"
+        subprocess.run(["javac", "--release", "11", "-d", str(api_classes),
+                        *map(str, api.glob("*.java"))], check=True)
+        presenter = (original / "Gow3Present.java").read_text(encoding="utf-8")
+        marker = "    private static SurfaceHolder.Callback callback;"
+        if presenter.count(marker) != 1:
+            raise ValueError("TLOU AHardwareBuffer presenter source drift")
+        adapted = work / "Gow3Present.java"
+        adapted.write_text(presenter.replace(marker, SURFACE_METHOD + "\n" + marker), encoding="utf-8")
+        classes = work / "classes"
+        subprocess.run(["javac", "--release", "11", "-classpath", f"{android_jar}:{api_classes}",
+                        "-d", str(classes), str(adapted), str(original / "AudioBridge.java"),
+                        str(original / "TlouApp0Assets.java"),
+                        str(HERE / "java" / PACKAGE / "TlouPortSession.java")], check=True)
+        jar = work / "bachata-port.jar"
+        subprocess.run(["jar", "cf", str(jar), "-C", str(classes), "."], check=True)
+        output.mkdir(parents=True, exist_ok=True)
+        subprocess.run([str(d8), "--min-api", "31", "--lib", str(android_jar),
+                        "--classpath", str(api_classes), "--output", str(output), str(jar)], check=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    patch = sub.add_parser("patch")
+    patch.add_argument("decoded", type=Path)
+    build = sub.add_parser("compile")
+    build.add_argument("--port", type=Path, required=True)
+    build.add_argument("--android-jar", type=Path, required=True)
+    build.add_argument("--d8", type=Path, required=True)
+    build.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if args.action == "patch":
+        bridge = args.decoded / BRIDGE
+        bridge.write_text(patch_launch(bridge.read_text(encoding="utf-8")), encoding="utf-8")
+    else:
+        build_java(args.port, args.android_jar, args.d8, args.out)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,110 @@
+name: Bachata Plus - Connect Android launcher to source-built FEX port
+on:
+  push:
+    branches: [work/bionic-wsi-fex-async-package-20261125]
+    paths:
+      - 'ports/android-fex/**'
+      - '.github/workflows/bachata-port-fex-android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tlou-android-bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      TLOU_JOBS: '2'
+      NATIVE_RUN: '48563995742'
+      NATIVE_COMMIT: 4c23d6a33038c3ff495115db41d19a9ac3c029c8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read exact port source revisions
+        id: sources
+        run: |
+          set -euo pipefail
+          jq -r '.tlou | "repository=\(.repository)\nrevision=\(.revision)"' \
+            bionic/port-fex/source-pins.json >> "$GITHUB_OUTPUT"
+      - name: Checkout the TLOU Android preparer, front-end components and licenses
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.sources.outputs.repository }}
+          ref: ${{ steps.sources.outputs.revision }}
+          path: out/tlou
+          persist-credentials: false
+      - name: Checkout only the missing Bachata control protocol from shadPS4 ARM64
+        uses: actions/checkout@v4
+        with:
+          repository: zenithblue-oss/shadps4-arm64
+          ref: be6bc2e9c60799e071dd2fafa6216e8d80ec619c
+          path: out/bachata-control
+          sparse-checkout: src/platform/bachata
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;36.0.0 ndk;29.0.14206865'
+      - name: Compile and validate the Android bridge to the real port
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          echo "TLOU_NDK=$ndk" >> "$GITHUB_ENV"
+          mkdir -p out/frontend out/bridge/lib/arm64-v8a
+          port_java=out/tlou/android-launcher/app/src/main/java/ro/cobrabm/fexdroid
+          javac --release 11 -d out/frontend "$port_java/TlouApp0Assets.java" ports/android-fex/TlouAssetViewTest.java
+          java -cp out/frontend ro.cobrabm.fexdroid.TlouAssetViewTest "$(mktemp -d)"
+          python3 ports/android-fex/stage_frontend.py compile --port out/tlou \
+            --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --d8 "$ANDROID_HOME/build-tools/36.0.0/d8" --out out/bridge/dex
+          cxx="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang++"
+          "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -shared -fPIC \
+            -Iout/bachata-control/src ports/android-fex/control.cpp \
+            out/bachata-control/src/platform/bachata/{runtime_client,controller_snapshot}.cpp \
+            -o out/bridge/lib/arm64-v8a/libbachata_port_control.so
+      - name: Cache isolated Android Python compiler outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/tlou/.local-deps/android/bionic-src/python-3.13.7
+            out/tlou/.local-deps/android/bionic-build/python-host-isolated-v1
+            out/tlou/.local-deps/android/bionic-build/python-android-isolated-v1
+            out/tlou/out/android-bionic/python
+          key: bachata-tlou-port-python-r29-${{ runner.os }}-${{ hashFiles('out/tlou/android/bionic/build_python.sh') }}
+          save-always: true
+      - name: Build the port's Android Python preparer dependency
+        working-directory: out/tlou
+        run: bash android/bionic/build_python.sh
+      - name: Validate the independent native build of the port
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 240); do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN")"
+            test "$(jq -r .head_sha <<< "$run")" = "$NATIVE_COMMIT"
+            if [[ $(jq -r .status <<< "$run") == completed ]]; then
+              test "$(jq -r .conclusion <<< "$run")" = success
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
+      - name: Download the loader, FEX and GPU just built from the port
+        uses: actions/download-artifact@v4
+        with:
+          name: bachata-tlou-port-native-fex
+          path: out/tlou/out/android-bionic
+          run-id: ${{ env.NATIVE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Stage the port runtime and source-derived Android tools
+        run: |
+          set -euo pipefail
+          python3 ports/android-fex/stage_tlou_tools.py out/tlou out/tlou/out/android-bionic out/bridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bachata-tlou-fex-android-bridge
+          path: out/bridge/
+          if-no-files-found: error

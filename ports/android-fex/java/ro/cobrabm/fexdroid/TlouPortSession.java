@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package ro.cobrabm.fexdroid;
+
+import android.content.Context;
+import android.view.Surface;
+import com.bachatas4.android.runtime.process.RuntimeProcessHandle;
+import com.bachatas4.android.runtime.process.RuntimeProcessRequest;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/** Launches the actual TLOU port using an attached Bachata Surface. */
+public final class TlouPortSession implements RuntimeProcessHandle {
+    static { System.loadLibrary("bachata_port_control"); }
+
+    private static final AtomicBoolean ACTIVE = new AtomicBoolean();
+    private final Process child;
+    private final CountDownLatch stopped = new CountDownLatch(1);
+
+    private static native long connectControl(String socket, String pad);
+    private static native void reportFirstFrame(long handle);
+    private static native void disconnectControl(long handle, int exitCode);
+
+    private TlouPortSession(Process child, long control, AudioBridge audio, Path work, long initialFrames) {
+        this.child = child;
+        Thread monitor = new Thread(() -> {
+            int cause = -1;
+            try {
+                while (!child.waitFor(20, TimeUnit.MILLISECONDS)) {
+                    if (Gow3Present.framesIfLoaded() == initialFrames) continue;
+                    reportFirstFrame(control);
+                    break;
+                }
+                cause = child.waitFor();
+            } catch (InterruptedException cancelled) {
+                child.destroyForcibly();
+                Thread.currentThread().interrupt();
+            } finally {
+                disconnectControl(control, cause < 0 ? 1 : cause);
+                Gow3Present.stop();
+                audio.stop();
+                removeSessionFiles(work);
+                ACTIVE.set(false);
+                stopped.countDown();
+            }
+        }, "tlou-port-session");
+        monitor.setDaemon(true);
+        monitor.start();
+    }
+
+    private static Path gameDirectory(List<String> args) throws IOException {
+        int gameOption = args.indexOf("-g");
+        if (gameOption < 0 || gameOption + 1 >= args.size())
+            throw new IOException("O Bachata não forneceu o caminho do jogo.");
+        Path game = new File(args.get(gameOption + 1)).getCanonicalFile().toPath();
+        if (Files.isRegularFile(game)) game = game.getParent();
+        if (game == null || !Files.isRegularFile(game.resolve("eboot.bin")))
+            throw new IOException("O port precisa de uma pasta local extraída com eboot.bin.");
+        return game;
+    }
+
+    private static void removeSessionFiles(Path directory) {
+        if (directory == null) return;
+        try (var paths = Files.walk(directory)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException e) {
+            android.util.Log.w("BachataPort", "Falha ao limpar arquivos temporários do port", e);
+        }
+    }
+
+    private static Path installTools(Context context, Path work, Path state) throws IOException {
+        long version;
+        try {
+            version = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            throw new IOException("Versão do APK indisponível.", e);
+        }
+        Path installed = state.resolve("tools-" + version);
+        if (Files.isDirectory(installed)) return installed;
+        Path staged = Files.createDirectory(work.resolve("tools"));
+        try (ZipInputStream archive = new ZipInputStream(context.getAssets().open("port-fex/tlou-tools.zip"))) {
+            ZipEntry entry;
+            while ((entry = archive.getNextEntry()) != null) {
+                Path dest = staged.resolve(entry.getName()).normalize();
+                if (!dest.startsWith(staged) || dest.equals(staged))
+                    throw new IOException("Entrada inválida nas ferramentas do port.");
+                if (entry.isDirectory()) {
+                    Files.createDirectories(dest);
+                } else {
+                    Files.createDirectories(dest.getParent());
+                    Files.copy(archive, dest);
+                }
+            }
+        }
+        return Files.move(staged, installed);
+    }
+
+    private static void prepare(Path nativeDir, Path tools, Path game, Path prepared, File log)
+            throws IOException, InterruptedException {
+        ProcessBuilder build = new ProcessBuilder(
+                nativeDir.resolve("libbachata_tlou_python.so").toString(),
+                tools.resolve("source/android/device_prepare.py").toString(),
+                "--game", game.toString(), "--out", prepared.toString());
+        Map<String, String> env = build.environment();
+        env.put("LD_LIBRARY_PATH", nativeDir.toString());
+        env.put("PYTHONHOME", tools.resolve("python").toString());
+        env.put("PYTHONUTF8", "1");
+        env.put("PYTHONUNBUFFERED", "1");
+        Process python = build.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log)).start();
+        try {
+            if (python.waitFor() != 0) throw new IOException("O preparador do port rejeitou os arquivos do jogo.");
+        } catch (InterruptedException cancelled) {
+            python.destroyForcibly();
+            throw cancelled;
+        }
+    }
+
+    public static RuntimeProcessHandle launch(Context context, RuntimeProcessRequest request, Surface surface) {
+        if (!ACTIVE.compareAndSet(false, true))
+            throw new IllegalStateException("Uma sessão do port já está em execução.");
+        AudioBridge audio = null;
+        long control = 0;
+        boolean presenting = false;
+        Path work = null;
+        try {
+            Path game = gameDirectory(request.getArguments());
+            Path nativeDir = new File(context.getApplicationInfo().nativeLibraryDir).toPath();
+            Path state = Files.createDirectories(context.getFilesDir().toPath().resolve("tlou-fex"));
+            work = Files.createTempDirectory(state, "s");
+            Path prepared = state.resolve("prepared");
+            Path pad = work.resolve("pad");
+            Path present = work.resolve("p");
+            Path fifo = work.resolve("pcm");
+            File log = request.getOutputPath().toFile();
+            Path tools = installTools(context, work, state);
+            prepare(nativeDir, tools, game, prepared, log);
+            Path app0 = prepared.resolve("tlou-view");
+            TlouApp0Assets.ensure(app0.toFile());
+            Path user = Files.createDirectories(state.resolve("user"));
+            audio = new AudioBridge(fifo.toFile());
+            audio.start();
+            String status = Gow3Present.startForPort(surface, present.toString());
+            presenting = true;
+            if (!"present running".equals(status)) throw new IOException(status);
+
+            Path root = request.getStorageRoot().toRealPath();
+            Path socket = root.resolve(request.getSocketPath()).normalize();
+            if (!socket.startsWith(root)) throw new IOException("Socket fora do diretório do Bachata.");
+            control = connectControl(socket.toString(), pad.toString());
+            if (control == 0) throw new IOException("Falha na conexão entre o port e o Bachata.");
+
+            List<String> args = new ArrayList<>(List.of(
+                    nativeDir.resolve("libbachata_tlou_probe.so").toString(),
+                    prepared.resolve("boot-linked.bin").toString(),
+                    "--low-image", "--no-game-hooks", "--timeout", "0",
+                    "--content-profile", prepared.resolve("content.bin").toString(),
+                    "--app0", app0.toString(), "--user", user.toString()));
+            Path patches = prepared.resolve("patches.bin");
+            if (Files.isRegularFile(patches)) {
+                args.add("--patches");
+                args.add(patches.toString());
+            }
+
+            ProcessBuilder runtime = new ProcessBuilder(args).directory(state.toFile())
+                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+            Map<String, String> env = runtime.environment();
+            env.remove("BB_AOT");
+            env.remove("LD_PRELOAD");
+            env.put("LD_LIBRARY_PATH", nativeDir.toString());
+            env.put("GOW3_ANDROID_PORT", "1");
+            env.put("GOW3_ANDROID_INPUT", "1");
+            env.put("GOW3_PAD_FILE", pad.toString());
+            env.put("GOW3_PAD_QUIET", "1");
+            if (audio.awaitReady(5000)) env.put("GOW3_AUDIO_FIFO", fifo.toString());
+            else env.put("GOW3_AUDIO", "none");
+            env.put("GOW3_PRESENT_SOCKET", present.toString());
+            env.put("GOW3_GPU_USER_DIR", state.toString());
+            env.put("TMPDIR", work.toString());
+            env.put("XDG_RUNTIME_DIR", work.toString());
+            env.put("HOME", state.toString());
+            String driverDirectory = request.getEnvironment().get("BACHATA_VULKAN_DRIVER_DIR");
+            String driverName = request.getEnvironment().get("BACHATA_VULKAN_DRIVER_NAME");
+            if (driverDirectory != null && driverName != null) {
+                Path driver = new File(driverDirectory, driverName).getCanonicalFile().toPath();
+                if (!Files.isRegularFile(driver)) throw new IOException("Driver Vulkan do Bachata indisponível.");
+                env.put("GOW3_VULKAN_DRIVER", driver.toString());
+            }
+            long initialFrames = Gow3Present.framesIfLoaded();
+            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames);
+        } catch (IOException | RuntimeException | InterruptedException problem) {
+            if (problem instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (control != 0) disconnectControl(control, 1);
+            if (presenting) Gow3Present.stop();
+            if (audio != null) audio.stop();
+            removeSessionFiles(work);
+            ACTIVE.set(false);
+            throw new IllegalStateException("Falha ao iniciar o port FEX de The Last of Us", problem);
+        }
+    }
+
+    @Override public void destroy() { child.destroy(); }
+    @Override public void destroyForcibly() { child.destroyForcibly(); }
+    @Override public boolean isAlive() { return stopped.getCount() != 0; }
+    @Override public boolean waitFor(long time, TimeUnit unit) throws InterruptedException {
+        return stopped.await(time, unit);
+    }
+    @Override public Integer getExitCode() {
+        return child.isAlive() ? null : child.exitValue();
+    }
+}
