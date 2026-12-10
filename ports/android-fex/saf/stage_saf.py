@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -56,6 +57,19 @@ def digest(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
+def refresh_tools(port, archive_path):
+    updated = archive_path.with_suffix(".new")
+    with zipfile.ZipFile(archive_path) as original, zipfile.ZipFile(
+            updated, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for entry in original.infolist():
+            if entry.filename.startswith("source/"):
+                source = port / entry.filename.removeprefix("source/")
+                archive.write(source, entry.filename)
+            else:
+                archive.writestr(entry, original.read(entry))
+    updated.replace(archive_path)
+
+
 def update_stage(action, port, stage):
     native = port / "out/android-bionic"
     libs = stage / "lib/arm64-v8a"
@@ -65,8 +79,8 @@ def update_stage(action, port, stage):
     if source["source"] != pins or source["cpu"] != "FEX" or source["title"] != "tlou":
         raise ValueError("Expected the pinned TLOU Android FEX port")
     revision = subprocess.check_output(["git", "-C", port, "rev-parse", "HEAD"], text=True).strip()
-    if revision != pins["revision"]:
-        raise ValueError("The TLOU checkout differs from the compiled port stage")
+    if revision != (HERE.parent / "source-revision.txt").read_text().strip():
+        raise ValueError("The TLOU checkout differs from the selected port revision")
     for name, apk_file in PORT_FILES.items():
         file = libs / apk_file
         if digest(file) != source["files"][name]:
@@ -74,17 +88,22 @@ def update_stage(action, port, stage):
 
     if action == "prepare":
         (native / "lib").mkdir(parents=True, exist_ok=True)
-        for name in ("libgow3cpu.so", "libgow3gpu.so", "libc++_shared.so"):
+        # The FEX frontend and its pinned FEXCore sources did not change.
+        # Rebuild the loader and renderer against the selected port revision.
+        for name in ("libgow3cpu.so", "libc++_shared.so"):
             shutil.copyfile(libs / name, native / "lib" / name)
         adapt_broker(native / "saf-build")
         subprocess.run(["git", "-C", port, "apply", HERE / "tlou-android-saf.patch"], check=True)
         shutil.copyfile(HERE / "tlou_saf.h", port / "gow3_pc/src/tlou_saf.h")
     else:
-        for name in ("bin/gow3-probe", "lib/libgow3present.so", SAF_LIBRARY):
+        for name in ("bin/gow3-probe", "lib/libgow3gpu.so", "lib/libgow3present.so", SAF_LIBRARY):
             apk_file = PORT_FILES.get(name, Path(name).name)
             shutil.copyfile(native / name, libs / apk_file)
             source["files"][name] = digest(libs / apk_file)
+        source["source"]["revision"] = revision
+        source["cpuSourceRevision"] = pins["revision"]
         source["storage"] = "Bachata BSF1 SAF"
+        refresh_tools(port, manifest.with_name("tlou-tools.zip"))
         manifest.write_text(json.dumps(source, indent=2) + "\n")
 
 

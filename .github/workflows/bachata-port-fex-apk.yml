@@ -39,8 +39,8 @@ jobs:
       - name: Read the pinned TLOU source revision
         id: source
         run: |
-          jq -r '.tlou | "repository=\(.repository)\nrevision=\(.revision)"' \
-            bionic/port-fex/source-pins.json >> "$GITHUB_OUTPUT"
+          jq -r '.tlou | "repository=\(.repository)"' bionic/port-fex/source-pins.json >> "$GITHUB_OUTPUT"
+          echo "revision=$(cat ports/android-fex/source-revision.txt)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ${{ steps.source.outputs.repository }}
@@ -58,6 +58,10 @@ jobs:
       - name: Verify the port's retail memory and Android device policies
         run: |
           set -euo pipefail
+          fex_source="$(jq -r '.tlou.revision' bionic/port-fex/source-pins.json)"
+          git -C out/tlou fetch --no-tags --depth 1 origin "$fex_source"
+          git -C out/tlou diff --exit-code "$fex_source" HEAD -- \
+            android/bionic/build_fex.sh gow3_pc/cpu gow3_pc/src/guest_cpu.h
           test_dir="$(mktemp -d)"
           cc -std=c11 -O2 -Wall -Wextra -Werror -pthread -Iout/tlou/gow3_pc/src \
             ports/android-fex/TlouRetailMemoryTest.c -o "$test_dir/tlou-retail"
@@ -69,6 +73,15 @@ jobs:
           javac -d "$test_dir" "$java_root/main/$package/TlouDevicePolicy.java" \
             "$java_root/test/$package/TlouDevicePolicyTest.java"
           java -cp "$test_dir" ro.cobrabm.fexdroid.TlouDevicePolicyTest
+          for name in tlou_eop_batch_policy tlou_qualcomm_legalize tlou_qualcomm_u32 tlou_qualcomm_lds32; do
+            c++ -std=c++20 -O2 "out/tlou/gow3_pc/tests/test_${name}.cpp" -o "$test_dir/$name"
+            "$test_dir/$name"
+          done
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: out/tlou/ci/environment.yml
+          cache-environment: true
+          init-shell: bash
       - uses: actions/cache@v4
         with:
           path: |
@@ -112,6 +125,7 @@ jobs:
           run-id: ${{ env.BRIDGE_RUN }}
           github-token: ${{ github.token }}
       - name: Build the port's Android folder access and reconnect it to the Bachata launcher
+        shell: bash -el {0}
         run: |
           set -euo pipefail
           work="$PWD/out/tlou/out/android-bionic"
@@ -131,9 +145,12 @@ jobs:
             -o "$stage/lib/arm64-v8a/libbachata_port_control.so"
           (
             cd out/tlou
+            bash ci/setup-deps.sh "$CONDA_PREFIX"
+            export TLOU_BIONIC_HEADERS="$CONDA_PREFIX"
             if [[ ! -s .local-deps/android/bionic-prefix/lib/libavcodec.a ]]; then
               bash android/bionic/build_deps.sh
             fi
+            bash android/bionic/build_gpu.sh
             bash android/bionic/build_runtime.sh --link-only
             python3 android/bionic/verify_bionic.py --ndk "$TLOU_NDK"
           )

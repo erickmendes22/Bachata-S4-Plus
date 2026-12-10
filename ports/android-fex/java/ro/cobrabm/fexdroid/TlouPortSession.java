@@ -19,6 +19,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -173,7 +174,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     }
 
     private static void configurePort(Context context, Map<String, String> env, Path output,
-                                      String driverName) throws IOException {
+                                      Path driver) throws IOException {
         // The preparer builds the original 1080p game raster. Reuse its Android
         // renderer settings for that raster, independent of the output surface.
         PortSettings.environment(context, env, "original");
@@ -206,10 +207,21 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         }
         String memoryProfile = TlouDevicePolicy.configureMemory(env, memory.totalMem, renderer);
         String compatibility = TlouDevicePolicy.configureA6xxCompatibility(env, renderer);
-        TlouDevicePolicy.configureUbwcHint(env, "auto", renderer, env.get("GOW3_VULKAN_DRIVER"), driverName);
+        String driverProfile = driver == null ? "" : driver.getParent().getFileName().toString();
+        String profileId = driverProfile.toLowerCase(Locale.ROOT);
+        // Bachata's stock Turnip V39 package is indexed by its archive digest.
+        boolean turnipV39 = profileId.contains("bd457b30f195cf93")
+                || (profileId.contains("turnip") && profileId.contains("v39"));
+        // As in the port, keep V39 warm-up from racing queue submission on these GPUs.
+        if (turnipV39 && (renderer.contains("750") || renderer.contains("840"))) {
+            env.put("TLOU_NO_BACKGROUND_WARMUP", "1");
+            if (renderer.contains("840")) env.put("TLOU_NO_SAMPLER_PUSH", "1");
+        }
+        TlouDevicePolicy.configureUbwcHint(env, "auto", renderer, env.get("GOW3_VULKAN_DRIVER"), driverProfile);
         Files.writeString(output, "BACHATA_PORT_PROFILE direct-memory-report-mib="
                 + env.get("GOW3_DMEM_REPORT_MB") + " presentation=" + presentProfile
                 + " gpu-memory=" + memoryProfile + " gpu-compatibility=" + compatibility
+                + " warmup=" + (env.containsKey("TLOU_NO_BACKGROUND_WARMUP") ? "on-demand" : "default")
                 + " upscaler=" + env.get("GOW3_UPSCALER") + "\n", StandardOpenOption.APPEND);
     }
 
@@ -296,13 +308,14 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             env.put("HOME", state.toString());
             String driverDirectory = request.getEnvironment().get("BACHATA_VULKAN_DRIVER_DIR");
             String driverName = request.getEnvironment().get("BACHATA_VULKAN_DRIVER_NAME");
+            Path driver = null;
             if (driverDirectory != null && driverName != null) {
-                Path driver = new File(driverDirectory, driverName).getCanonicalFile().toPath();
+                driver = new File(driverDirectory, driverName).getCanonicalFile().toPath();
                 if (!Files.isRegularFile(driver)) throw new IOException("Driver Vulkan do Bachata indisponível.");
                 env.put("GOW3_VULKAN_DRIVER", driver.toString());
                 env.put("LD_LIBRARY_PATH", nativeDir + File.pathSeparator + driver.getParent());
             }
-            configurePort(context, env, output, driverName);
+            configurePort(context, env, output, driver);
             audio = new AudioBridge(fifo.toFile());
             audio.start();
             if (audio.awaitReady(5000)) env.put("GOW3_AUDIO_FIFO", fifo.toString());
