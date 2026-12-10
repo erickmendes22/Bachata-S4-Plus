@@ -52,6 +52,29 @@ ABI_STUBS = {
     }""",
 }
 
+CONTENT_ABI_STUBS = {
+    "data/AndroidGameDocumentTree": """public class AndroidGameDocumentTree {
+        public AndroidGameDocumentTree(android.content.ContentResolver resolver, String source) {}
+        public native java.io.InputStream open(String path) throws java.io.IOException;
+    }""",
+    "data/ParamSfoReader": """public class ParamSfoReader {
+        public static ParamSfoReader INSTANCE;
+        public native ParamSfoMetadata parse(byte[] bytes);
+    }""",
+    "data/ParamSfoMetadata": """public class ParamSfoMetadata {
+        public native String getTitleId();
+    }""",
+    "service/SafGameBroker": """public class SafGameBroker {
+        public SafGameBroker(android.content.ContentResolver resolver) {}
+        public native SafBrokerSession start(String source);
+    }""",
+    "service/SafBrokerSession": """public class SafBrokerSession {
+        public native String getSocketName();
+        public native String getToken();
+        public native void close();
+    }""",
+}
+
 
 def patch_launch(body: str) -> str:
     if body.count(OLD_LAUNCH) != 1:
@@ -82,9 +105,13 @@ public final class ExternalDirectRuntimeBridge {
     public static native void close();
 }
 """, encoding="utf-8")
+        for name, stub in CONTENT_ABI_STUBS.items():
+            path = api.parent.parent / (name + ".java")
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"package com.bachatas4.android.{path.parent.name};\n{stub}\n", encoding="utf-8")
         api_classes = work / "api-classes"
-        subprocess.run(["javac", "--release", "11", "-d", str(api_classes),
-                        *map(str, api.glob("*.java")), str(bridge)], check=True)
+        subprocess.run(["javac", "--release", "11", "-classpath", str(android_jar),
+                        "-d", str(api_classes), *map(str, (work / "api").rglob("*.java"))], check=True)
         presenter = (original / "Gow3Present.java").read_text(encoding="utf-8")
         marker = "    private static SurfaceHolder.Callback callback;"
         if presenter.count(marker) != 1:

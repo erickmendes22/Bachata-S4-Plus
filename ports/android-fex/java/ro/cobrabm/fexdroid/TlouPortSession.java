@@ -43,10 +43,11 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     private static native long connectControl(String socket, String pad);
     private static native void reportFrames(long handle, boolean first, long frames);
     private static native void disconnectControl(long handle, int exitCode);
-    private static native String stageSafBoot(String socket, String token, String hint, String output);
+    private static native String stageSafBoot(String socket, String token, String hint, String output,
+                                             String otherSocket, String otherToken, boolean otherIsUpdate);
 
     private TlouPortSession(Process child, long control, AudioBridge audio, Path work,
-                            long initialFrames, boolean ownsBroker) {
+                            long initialFrames, boolean ownsBroker, TlouContentPair pair) {
         this.child = child;
         Thread monitor = new Thread(() -> {
             int cause = -1;
@@ -69,6 +70,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 disconnectControl(control, cause < 0 ? 1 : cause);
                 Gow3Present.stop();
                 audio.stop();
+                if (pair != null) pair.close();
                 if (ownsBroker) ExternalDirectRuntimeBridge.close();
                 removeSessionFiles(work);
                 ACTIVE.set(false);
@@ -98,10 +100,13 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         return args.get(index + 1);
     }
 
-    private static Path stageGame(String socket, String token, String hint, Path work, Path state)
+    private static Path stageGame(String socket, String token, String hint, Path work, Path state,
+                                  TlouContentPair pair)
             throws IOException {
         Path staged = Files.createDirectory(work.resolve("saf-boot"));
-        String error = stageSafBoot(socket, token, hint, staged.toString());
+        String error = stageSafBoot(socket, token, hint, staged.toString(),
+                pair == null ? "" : pair.session.getSocketName(),
+                pair == null ? "" : pair.session.getToken(), pair != null && pair.update);
         if (error != null) throw new IOException(error);
         Path game = Files.createDirectories(state.resolve("saf-input"));
         try (var paths = Files.walk(staged)) {
@@ -152,12 +157,17 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         return Files.move(staged, installed);
     }
 
-    private static void prepare(Path nativeDir, Path tools, Path game, Path prepared, File log)
+    private static void prepare(Path nativeDir, Path tools, Path game, Path update, Path prepared, File log)
             throws IOException, InterruptedException {
-        ProcessBuilder build = new ProcessBuilder(
+        List<String> args = new ArrayList<>(List.of(
                 nativeDir.resolve("libbachata_tlou_python.so").toString(),
                 tools.resolve("source/android/device_prepare.py").toString(),
-                "--game", game.toString(), "--out", prepared.toString());
+                "--game", game.toString(), "--out", prepared.toString()));
+        if (update != null) {
+            args.add("--update");
+            args.add(update.toString());
+        }
+        ProcessBuilder build = new ProcessBuilder(args);
         Map<String, String> env = build.environment();
         env.put("LD_LIBRARY_PATH", nativeDir.toString());
         env.put("PYTHONHOME", tools.resolve("python").toString());
@@ -232,6 +242,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         long control = 0;
         boolean presenting = false;
         boolean ownsBroker = false;
+        TlouContentPair pair = null;
         Path work = null;
         try {
             Path nativeDir = new File(context.getApplicationInfo().nativeLibraryDir).toPath();
@@ -258,18 +269,22 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             if ((safSocket == null) != (safToken == null))
                 throw new IOException("Conexão incompleta com a pasta autorizada do Bachata.");
             String safRoot = override.getName();
+            if (safSocket != null) pair = TlouContentPair.open(context, safRoot);
             Path game = safSocket == null ? gameDirectory(launchArgs) :
-                    stageGame(safSocket, safToken, safRoot, work, state);
+                    stageGame(safSocket, safToken, safRoot, work, state, pair);
             Files.writeString(output, safSocket == null ? "BACHATA_PORT_CONTENT local\n" :
-                    "BACHATA_PORT_CONTENT SAF boot-files-ready\n", StandardOpenOption.APPEND);
+                    "BACHATA_PORT_CONTENT SAF boot-files-ready layers=" + (pair == null ? "single" : "base+update")
+                            + "\n", StandardOpenOption.APPEND);
             Path prepared = state.resolve(safSocket == null ? "prepared" : "prepared-saf");
             Path present = work.resolve("p");
             Path fifo = work.resolve("pcm");
             File log = output.toFile();
             Path tools = installTools(context, work, state);
-            prepare(nativeDir, tools, game, prepared, log);
+            Path update = safSocket == null ? TlouContentPair.localUpdate(game, safRoot) : null;
+            prepare(nativeDir, tools, game, update, prepared, log);
             Path app0 = prepared.resolve("tlou-view");
-            TlouApp0Assets.ensure(app0.toFile());
+            if (safSocket == null)
+                Files.writeString(output, TlouApp0Assets.ensure(app0.toFile()) + "\n", StandardOpenOption.APPEND);
             Path user = Files.createDirectories(state.resolve("user"));
             List<String> args = new ArrayList<>(List.of(
                     nativeDir.resolve("libbachata_tlou_probe.so").toString(),
@@ -303,6 +318,11 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 env.put("BACHATA_PORT_SAF_SOCKET", safSocket);
                 env.put("BACHATA_PORT_SAF_TOKEN", safToken);
                 env.put("BACHATA_PORT_SAF_ROOT", safRoot);
+                if (pair != null) {
+                    env.put("BACHATA_PORT_SAF_OTHER_SOCKET", pair.session.getSocketName());
+                    env.put("BACHATA_PORT_SAF_OTHER_TOKEN", pair.session.getToken());
+                    env.put("BACHATA_PORT_SAF_OTHER_UPDATE", pair.update ? "1" : "0");
+                }
             }
             env.put("XDG_RUNTIME_DIR", work.toString());
             env.put("HOME", state.toString());
@@ -324,12 +344,13 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             presenting = true;
             if (!"present running".equals(status)) throw new IOException(status);
             long initialFrames = Gow3Present.framesIfLoaded();
-            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames, ownsBroker);
+            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames, ownsBroker, pair);
         } catch (IOException | RuntimeException | InterruptedException problem) {
             if (problem instanceof InterruptedException) Thread.currentThread().interrupt();
             if (control != 0) disconnectControl(control, 1);
             if (presenting) Gow3Present.stop();
             if (audio != null) audio.stop();
+            if (pair != null) pair.close();
             if (ownsBroker) ExternalDirectRuntimeBridge.close();
             removeSessionFiles(work);
             ACTIVE.set(false);

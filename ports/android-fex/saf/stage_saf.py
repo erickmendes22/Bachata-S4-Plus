@@ -49,7 +49,25 @@ def adapt_broker(path):
                         "if (is_directory) *is_directory = meta->directory;\n"
                         "    if (size) *size = meta->size;\n"
                         "    if (modified) *modified = meta->modified;")
+    body = replace_once(body, "    // A valid socket is not sufficient: reject an unrelated SAF tree.",
+                        """    if (!GetStat(s,"sce_sys/param.sfo") && !GetStat(s,"eboot.bin")) {
+        auto original=s.prefix;
+        for (const char* child : {"app0", "Image0"}) {
+            s.prefix=original.empty() ? child : original+"/"+child;
+            if (GetStat(s,"sce_sys/param.sfo")) break;
+            s.prefix=original;
+        }
+    }
+    // A valid socket is not sufficient: reject an unrelated SAF tree.""")
     (path / cpp.name).write_text(body)
+    (path / "android_saf_companion.h").write_text(
+        (path / header.name).read_text().replace("namespace BachataSaf", "namespace BachataCompanionSaf")
+    )
+    (path / "android_saf_companion.cpp").write_text(
+        body.replace('#include "android_saf_bridge.h"', '#include "android_saf_companion.h"')
+        .replace("namespace BachataSaf {", "namespace BachataCompanionSaf {\nnamespace Protocol = BachataSaf::Protocol;")
+        .replace(".bachata-saf-fex-", ".bachata-saf-companion-")
+    )
 
 
 def digest(path):
@@ -57,17 +75,26 @@ def digest(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
-def refresh_tools(port, archive_path):
-    updated = archive_path.with_suffix(".new")
-    with zipfile.ZipFile(archive_path) as original, zipfile.ZipFile(
-            updated, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for entry in original.infolist():
-            if entry.filename.startswith("source/"):
-                source = port / entry.filename.removeprefix("source/")
-                archive.write(source, entry.filename)
-            else:
-                archive.writestr(entry, original.read(entry))
-    updated.replace(archive_path)
+def seed_stage(apk, stage, revision):
+    with zipfile.ZipFile(apk) as archive:
+        package = json.loads(archive.read("assets/port-fex/package.json"))
+        if package["packageRevision"] != revision or package["cpu"] != "FEX":
+            raise ValueError("Unexpected base APK revision")
+        for name, expected in package["libraries"].items():
+            if Path(name).name != name:
+                raise ValueError("Invalid native library name")
+            relative = "lib/arm64-v8a/" + name
+            data = archive.read(relative)
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError(f"Base APK native payload changed: {name}")
+            dest = stage / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        for name in ("tlou-source.json", "tlou-tools.zip"):
+            relative = "assets/port-fex/" + name
+            dest = stage / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(archive.read(relative))
 
 
 def update_stage(action, port, stage):
@@ -76,11 +103,13 @@ def update_stage(action, port, stage):
     manifest = stage / "assets/port-fex/tlou-source.json"
     source = json.loads(manifest.read_text())
     pins = json.loads((ROOT / "bionic/port-fex/source-pins.json").read_text())["tlou"]
-    if source["source"] != pins or source["cpu"] != "FEX" or source["title"] != "tlou":
-        raise ValueError("Expected the pinned TLOU Android FEX port")
     revision = subprocess.check_output(["git", "-C", port, "rev-parse", "HEAD"], text=True).strip()
     if revision != (HERE.parent / "source-revision.txt").read_text().strip():
         raise ValueError("The TLOU checkout differs from the selected port revision")
+    if (source["source"] != dict(pins, revision=revision) or
+            source["cpuSourceRevision"] != pins["revision"] or
+            source["cpu"] != "FEX" or source["title"] != "tlou"):
+        raise ValueError("Expected the pinned TLOU Android FEX port")
     for name, apk_file in PORT_FILES.items():
         file = libs / apk_file
         if digest(file) != source["files"][name]:
@@ -88,29 +117,28 @@ def update_stage(action, port, stage):
 
     if action == "prepare":
         (native / "lib").mkdir(parents=True, exist_ok=True)
-        # The FEX frontend and its pinned FEXCore sources did not change.
-        # Rebuild the loader and renderer against the selected port revision.
-        for name in ("libgow3cpu.so", "libc++_shared.so"):
+        for name in ("libgow3cpu.so", "libgow3gpu.so", "libc++_shared.so"):
             shutil.copyfile(libs / name, native / "lib" / name)
         adapt_broker(native / "saf-build")
         subprocess.run(["git", "-C", port, "apply", HERE / "tlou-android-saf.patch"], check=True)
         shutil.copyfile(HERE / "tlou_saf.h", port / "gow3_pc/src/tlou_saf.h")
     else:
-        for name in ("bin/gow3-probe", "lib/libgow3gpu.so", "lib/libgow3present.so", SAF_LIBRARY):
+        for name in ("bin/gow3-probe", "lib/libgow3present.so", SAF_LIBRARY):
             apk_file = PORT_FILES.get(name, Path(name).name)
             shutil.copyfile(native / name, libs / apk_file)
             source["files"][name] = digest(libs / apk_file)
-        source["source"]["revision"] = revision
-        source["cpuSourceRevision"] = pins["revision"]
         source["storage"] = "Bachata BSF1 SAF"
-        refresh_tools(port, manifest.with_name("tlou-tools.zip"))
         manifest.write_text(json.dumps(source, indent=2) + "\n")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "finish"))
-    parser.add_argument("port", type=Path)
+    parser.add_argument("action", choices=("prepare", "finish", "seed"))
+    parser.add_argument("source", type=Path)
     parser.add_argument("stage", type=Path)
+    parser.add_argument("--revision")
     args = parser.parse_args()
-    update_stage(args.action, args.port, args.stage)
+    if args.action == "seed":
+        seed_stage(args.source, args.stage, args.revision)
+    else:
+        update_stage(args.action, args.source, args.stage)

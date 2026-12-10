@@ -15,8 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
-      BRIDGE_RUN: '48566205574'
-      BRIDGE_REVISION: 520c44b4abbaf8d89eeef933775c653af87aac87
+      BASE_RUN: '48582332724'
+      BASE_REVISION: 7bb1cd8fe0497810f1d65900f3288438765bc016
       TLOU_JOBS: '2'
       TLOU_CPU_BACKEND: fex
     steps:
@@ -77,11 +77,6 @@ jobs:
             c++ -std=c++20 -O2 "out/tlou/gow3_pc/tests/test_${name}.cpp" -o "$test_dir/$name"
             "$test_dir/$name"
           done
-      - uses: mamba-org/setup-micromamba@v2
-        with:
-          environment-file: out/tlou/ci/environment.yml
-          cache-environment: true
-          init-shell: bash
       - uses: actions/cache@v4
         with:
           path: |
@@ -103,29 +98,21 @@ jobs:
           python3 ../../bionic/apk/patch_fex_backend.py decoded
           python3 ../../ports/apk-fex/patch_runtime_entry.py decoded
           java -Xmx4G -jar apktool.jar b decoded -o frontend-rebuilt.apk
-      - name: Require the newly compiled port-specific Android bridge
+      - name: Verify the approved native build for unchanged CPU and Vulkan libraries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for i in $(seq 1 200); do
-            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BRIDGE_RUN")"
-            test "$(jq -r .head_sha <<< "$run")" = "$BRIDGE_REVISION"
-            if [[ $(jq -r .status <<< "$run") == completed ]]; then
-              test "$(jq -r .conclusion <<< "$run")" = success
-              exit 0
-            fi
-            sleep 15
-          done
-          exit 1
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BASE_RUN")"
+          test "$(jq -r .head_sha <<< "$run")" = "$BASE_REVISION"
+          test "$(jq -r .conclusion <<< "$run")" = success
       - uses: actions/download-artifact@v4
         with:
-          name: bachata-tlou-fex-android-bridge
-          path: out/port-apk/stage
-          run-id: ${{ env.BRIDGE_RUN }}
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Retail
+          path: out/port-apk/baseline
+          run-id: ${{ env.BASE_RUN }}
           github-token: ${{ github.token }}
       - name: Build the port's Android folder access and reconnect it to the Bachata launcher
-        shell: bash -el {0}
         run: |
           set -euo pipefail
           work="$PWD/out/tlou/out/android-bionic"
@@ -133,7 +120,16 @@ jobs:
           export TLOU_NDK="$ANDROID_HOME/ndk/29.0.14206865"
           llvm="$TLOU_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           saf="$PWD/ports/android-fex/saf"
+          baseline="$PWD/out/port-apk/baseline"
+          base_apk="$baseline/Bachata-Plus-TLOU-Port-FEX-SAF-Retail.apk"
+          (cd "$baseline" && sha256sum -c SHA256SUMS)
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$base_apk" > "$baseline/signer.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: d04ef2a865f8ed5ab8f98321be93ed2881eaa64f844fbaf480e18a8336620a72' "$baseline/signer.txt"
+          python3 "$saf/stage_saf.py" seed "$base_apk" "$stage" --revision "$BASE_REVISION"
           python3 "$saf/stage_saf.py" prepare out/tlou "$stage"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -shared -fPIC -pthread -I"$work/saf-build" \
+            "$saf/tlou_saf.cpp" "$work"/saf-build/*.cpp -o "$work/libassets-test.so"
+          python3 "$saf/test_layers.py" "$work/libassets-test.so"
           "$llvm/aarch64-linux-android30-clang++" -std=c++20 -O2 -Wall -Wextra -Werror -shared -fPIC \
             -I"$work/saf-build" -Wl,-soname,libbachata_port_saf.so -Wl,--no-undefined \
             "$saf/tlou_saf.cpp" "$saf/saf_jni.cpp" "$work"/saf-build/*.cpp \
@@ -145,12 +141,9 @@ jobs:
             -o "$stage/lib/arm64-v8a/libbachata_port_control.so"
           (
             cd out/tlou
-            bash ci/setup-deps.sh "$CONDA_PREFIX"
-            export TLOU_BIONIC_HEADERS="$CONDA_PREFIX"
             if [[ ! -s .local-deps/android/bionic-prefix/lib/libavcodec.a ]]; then
               bash android/bionic/build_deps.sh
             fi
-            bash android/bionic/build_gpu.sh
             bash android/bionic/build_runtime.sh --link-only
             python3 android/bionic/verify_bionic.py --ndk "$TLOU_NDK"
           )
@@ -186,7 +179,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX-SAF-Retail.apk
+          name=Bachata-Plus-TLOU-Port-FEX-SAF-Assets.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -194,9 +187,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-Retail
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Assets
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Retail.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Assets.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error
