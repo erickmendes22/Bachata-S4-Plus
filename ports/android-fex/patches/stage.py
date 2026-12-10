@@ -133,9 +133,11 @@ def adapt_tools(port, staging, tools):
                               Expected=expected, Value=replacement or expected)
         xml = f"stability-{version}.xml"
         xml_files["stability/" + xml] = ET.tostring(root, encoding="utf-8")
-        entries.extend(f'    std::pair{{std::string_view("{digest}"), std::string_view("{xml}")}},\n' for digest in hashes)
+        entries.extend(f'    StabilityProfile{{"{digest}", "{version}", "{xml}"}},\n' for digest in hashes)
         known_profiles.update(dict.fromkeys(hashes, version))
-    (staging / "stability_profiles.h").write_text("constexpr std::array stability_profiles{\n" + "".join(entries) + "};\n")
+    (staging / "stability_profiles.h").write_text(
+        "struct StabilityProfile { std::string_view hash, version, xml; };\n"
+        "constexpr std::array stability_profiles{\n" + "".join(entries) + "};\n")
     # Device preparation only links the game. Run the three official scripts in the same
     # interpreter so stopping the Android session leaves no write-capable subprocess behind.
     name = "source/android/tlou_bionic.py"

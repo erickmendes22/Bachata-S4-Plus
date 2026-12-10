@@ -288,8 +288,10 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 throw new IOException("Conexão incompleta com a pasta autorizada do Bachata.");
             String safRoot = override.getName();
             if (safSocket != null) pair = TlouContentPair.open(context, safRoot);
+            processes.checkpoint();
             Path game = safSocket == null ? gameDirectory(launchArgs) :
                     stageGame(safSocket, safToken, safRoot, work, state, pair);
+            processes.checkpoint();
             Files.writeString(output, safSocket == null ? "BACHATA_PORT_CONTENT local\n" :
                     "BACHATA_PORT_CONTENT SAF boot-files-ready layers=" + (pair == null ? "single" : "base+update")
                             + "\n", StandardOpenOption.APPEND);
@@ -399,9 +401,9 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         } finally {
             Thread.interrupted();
             if (processes.cancelled()) status = 143;
-            exitCode = status;
             int result = status;
             log(output, "stopped phase=" + phase + " exit=" + result + " cancelled=" + processes.cancelled());
+            exitCode = status;
             try {
                 cleanup(processes::terminate);
                 // Send Stopped before detaching the renderer or closing a folder provider.

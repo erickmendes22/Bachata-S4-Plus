@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "port_patches.h"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
@@ -56,17 +58,12 @@ std::pair<std::string, std::string> read_sfo(const std::filesystem::path& path) 
     return identity;
 }
 
-void stability(const std::filesystem::path& app0) {
-    const auto directory = setting("BACHATA_PORT_STABILITY");
-    if (directory.empty()) return;
+const StabilityProfile* stability_profile(const std::filesystem::path& app0) {
     const auto sha = PatchRepository::Sha256File(app0 / "eboot.bin");
-    if (!sha) return;
-    for (const auto& [known, xml] : stability_profiles) {
-        if (*sha == known) {
-            MemoryPatcher::ApplyLegacyPatchesFromXML(directory / xml);
-            return;
-        }
-    }
+    if (!sha) return nullptr;
+    for (const auto& profile : stability_profiles)
+        if (*sha == profile.hash) return &profile;
+    return nullptr;
 }
 
 void legacy(const std::filesystem::path& runtime, const std::string& title) {
@@ -74,9 +71,13 @@ void legacy(const std::filesystem::path& runtime, const std::string& title) {
     const auto directory = runtime / "user/patches/bachata-official";
     std::error_code error;
     for (const auto& file : std::filesystem::directory_iterator(directory, error)) {
-        if (file.path().extension() != ".xml" || !file.is_regular_file()) continue;
-        if (MemoryPatcher::EnumeratePatchTitleIds(file.path()).contains(title))
-            MemoryPatcher::ApplyLegacyPatchesFromXML(file.path());
+        auto extension = file.path().extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char ch) { return std::tolower(ch); });
+        if (extension != ".xml" || !file.is_regular_file()) continue;
+        if (!MemoryPatcher::EnumeratePatchTitleIds(file.path()).contains(title)) continue;
+        MemoryPatcher::ApplyLegacyPatchesFromXML(file.path());
+        return;
     }
 }
 }
@@ -93,8 +94,18 @@ extern "C" void bachata_apply_port_patches(void* image, uint64_t size, const cha
     try {
         const std::filesystem::path game = app0;
         auto [title, version] = read_sfo(game / "sce_sys/param.sfo");
-        if (!PatchRepository::ValidateCusa(title) || version.empty()) {
+        if (!PatchRepository::ValidateCusa(title)) {
             std::fputs("PATCH_SESSION_REJECTED reason=game_metadata_unavailable\n", stderr);
+            return;
+        }
+        const auto* stability = stability_profile(game);
+        if (stability && version != stability->version) {
+            std::fprintf(stderr, "PATCH_SESSION_APPVER sfo=%s executable=%s\n", version.c_str(),
+                         std::string(stability->version).c_str());
+            version = stability->version;
+        }
+        if (version.empty()) {
+            std::fputs("PATCH_SESSION_REJECTED reason=app_version_unavailable\n", stderr);
             return;
         }
         MemoryPatcher::ResetSession();
@@ -109,7 +120,8 @@ extern "C" void bachata_apply_port_patches(void* image, uint64_t size, const cha
         } else {
             legacy(setting("BACHATA_PATCH_RUNTIME"), title);
         }
-        stability(game);
+        const auto builtins = setting("BACHATA_PORT_STABILITY");
+        if (stability && !builtins.empty()) MemoryPatcher::ApplyLegacyPatchesFromXML(builtins / stability->xml);
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "PATCH_SESSION_REJECTED reason=%s\n", failure.what());
     }
