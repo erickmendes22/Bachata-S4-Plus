@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package ro.cobrabm.fexdroid;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.hardware.display.DisplayManager;
@@ -40,6 +41,15 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     private final Process child;
     private final CountDownLatch stopped = new CountDownLatch(1);
 
+    private static final class MissingBaseException extends IOException {
+        final String title;
+
+        MissingBaseException(String title) {
+            super("Os arquivos do jogo base não estão acessíveis para " + title + ".");
+            this.title = title;
+        }
+    }
+
     private static native long connectControl(String socket, String pad);
     private static native void reportFrames(long handle, boolean first, long frames);
     private static native void disconnectControl(long handle, int exitCode);
@@ -47,7 +57,8 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                                              String otherSocket, String otherToken, boolean otherIsUpdate);
 
     private TlouPortSession(Process child, long control, AudioBridge audio, Path work,
-                            long initialFrames, boolean ownsBroker, TlouContentPair pair) {
+                            long initialFrames, boolean ownsBroker, TlouContentPair pair,
+                            GameChoiceBridge choices) {
         this.child = child;
         Thread monitor = new Thread(() -> {
             int cause = -1;
@@ -70,6 +81,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 disconnectControl(control, cause < 0 ? 1 : cause);
                 Gow3Present.stop();
                 audio.stop();
+                if (choices != null) choices.close();
                 if (pair != null) pair.close();
                 if (ownsBroker) ExternalDirectRuntimeBridge.close();
                 removeSessionFiles(work);
@@ -107,6 +119,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         String error = stageSafBoot(socket, token, hint, staged.toString(),
                 pair == null ? "" : pair.session.getSocketName(),
                 pair == null ? "" : pair.session.getToken(), pair != null && pair.update);
+        if ("BASE_DATA_REQUIRED".equals(error)) throw new MissingBaseException(hint);
         if (error != null) throw new IOException(error);
         Path game = Files.createDirectories(state.resolve("saf-input"));
         try (var paths = Files.walk(staged)) {
@@ -117,6 +130,25 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             }
         }
         return game;
+    }
+
+    private static GameChoiceBridge startChoices(Path state, Path pad) throws IOException {
+        Activity activity = TlouFrontend.activity();
+        if (activity == null) return null;
+        GameChoiceBridge bridge = new GameChoiceBridge(activity, state.toFile(), () -> {
+            try {
+                Files.deleteIfExists(pad);
+            } catch (IOException problem) {
+                android.util.Log.w("BachataPort", "Falha ao soltar o controle no diálogo de saves", problem);
+            }
+        }, null);
+        try {
+            bridge.start();
+            return bridge;
+        } catch (IOException | RuntimeException problem) {
+            bridge.close();
+            throw problem;
+        }
     }
 
     private static void removeSessionFiles(Path directory) {
@@ -243,6 +275,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         boolean presenting = false;
         boolean ownsBroker = false;
         TlouContentPair pair = null;
+        GameChoiceBridge choices = null;
         Path work = null;
         try {
             Path nativeDir = new File(context.getApplicationInfo().nativeLibraryDir).toPath();
@@ -336,6 +369,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 env.put("LD_LIBRARY_PATH", nativeDir + File.pathSeparator + driver.getParent());
             }
             configurePort(context, env, output, driver);
+            choices = startChoices(state, pad);
             audio = new AudioBridge(fifo.toFile());
             audio.start();
             if (audio.awaitReady(5000)) env.put("GOW3_AUDIO_FIFO", fifo.toString());
@@ -344,16 +378,18 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             presenting = true;
             if (!"present running".equals(status)) throw new IOException(status);
             long initialFrames = Gow3Present.framesIfLoaded();
-            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames, ownsBroker, pair);
+            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames, ownsBroker, pair, choices);
         } catch (IOException | RuntimeException | InterruptedException problem) {
             if (problem instanceof InterruptedException) Thread.currentThread().interrupt();
             if (control != 0) disconnectControl(control, 1);
             if (presenting) Gow3Present.stop();
             if (audio != null) audio.stop();
+            if (choices != null) choices.close();
             if (pair != null) pair.close();
             if (ownsBroker) ExternalDirectRuntimeBridge.close();
             removeSessionFiles(work);
             ACTIVE.set(false);
+            if (problem instanceof MissingBaseException) TlouFrontend.requestBase(((MissingBaseException) problem).title);
             throw new IllegalStateException("Falha ao iniciar o port FEX de The Last of Us. "
                     + problem.getMessage(), problem);
         }

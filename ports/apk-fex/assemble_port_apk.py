@@ -95,16 +95,18 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
         for name in ("classes2.dex", "classes8.dex"):
             dex[name] = rebuilt.read(name)
     dex["classes16.dex"] = (stage / "dex/classes.dex").read_bytes()
-    for name, marker in {
-        "classes2.dex": b"Use um driver Android direto para iniciar o port FEX.",
-        "classes8.dex": b"Lro/cobrabm/fexdroid/TlouPortSession;",
-        "classes16.dex": b"Lro/cobrabm/fexdroid/TlouApp0Assets;",
+    for name, markers in {
+        "classes2.dex": (b"Use um driver Android direto para iniciar o port FEX.",
+                         b"rememberLaunch", b"folderResult"),
+        "classes8.dex": (b"Lro/cobrabm/fexdroid/TlouPortSession;",),
+        "classes16.dex": (b"Lro/cobrabm/fexdroid/TlouApp0Assets;",
+                          b"Lro/cobrabm/fexdroid/GameChoiceBridge;"),
     }.items():
-        if not dex[name].startswith(b"dex\n") or marker not in dex[name]:
+        if not dex[name].startswith(b"dex\n") or any(marker not in dex[name] for marker in markers):
             raise ValueError(f"Port launch wiring is missing in {name}")
     replacements = {NATIVE_ROOT + name: data for name, data in libraries.items()}
     replacements.update(dex)
-    for name in ("tlou-source.json", "tlou-tools.zip"):
+    for name in ("tlou-source.json", "tlou-tools.zip", "ui-translations.tsv"):
         replacements["assets/port-fex/" + name] = (stage / "assets/port-fex" / name).read_bytes()
     replacements["assets/port-fex/package.json"] = json_bytes({
         "packageRevision": revision,

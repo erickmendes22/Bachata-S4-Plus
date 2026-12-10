@@ -74,13 +74,31 @@ bool content_path(const std::string& value) {
            (path.find('/', 1) == path.npos && path.ends_with(".psarc"));
 }
 
-std::optional<FileInfo> locate(const std::string& relative) {
+std::optional<FileInfo> locate_exact(const std::string& relative, bool companion) {
     for (const auto& root : roots) {
+        if (root.companion != companion) continue;
         if (root.resource_root && !content_path(relative)) continue;
         FileInfo result{root.name + relative, root.companion, false, 0, 0};
         if (stat(result)) return result;
     }
     return std::nullopt;
+}
+
+std::optional<FileInfo> locate_in_layer(const std::string& relative, bool companion) {
+    if (auto file = locate_exact(relative, companion)) return file;
+    constexpr std::string_view main = "/build/ps4/main";
+    if (relative == "/data.psarc") return locate_exact(std::string(main) + relative, companion);
+    if (relative.size() <= main.size() || !relative.starts_with(main) || relative[main.size()] != '/' ||
+        !relative.ends_with(".psarc") || relative.find('/', main.size() + 1) != std::string::npos)
+        return std::nullopt;
+    return locate_exact(relative.substr(main.size()), companion);
+}
+
+std::optional<FileInfo> locate(const std::string& relative) {
+    if (roots.empty()) return std::nullopt;
+    const bool upper = roots.front().companion;
+    if (auto file = locate_in_layer(relative, upper)) return file;
+    return locate_in_layer(relative, !upper);
 }
 
 std::optional<int> open_file(const FileInfo& file) {
@@ -110,39 +128,55 @@ bool list_entries(List list, const Path& root, const std::string& path, std::uno
     return true;
 }
 
-void log_archives() {
+const char* archive_status(const std::optional<FileInfo>& file) {
     using BachataSaf::Protocol::Read32;
+    if (!file || file->directory) return "absent";
+    const auto fd = open_file(*file);
+    if (!fd) return "unreadable";
+    std::array<std::uint8_t, 32> header{};
+    ssize_t bytes;
+    do { bytes = pread(*fd, header.data(), header.size(), 0); }
+    while (bytes < 0 && errno == EINTR);
+    close(*fd);
+    if (bytes < 0) return "unreadable";
+    const auto toc = static_cast<unsigned long long>(Read32(header.data() + 12));
+    const auto entry_size = Read32(header.data() + 16);
+    const auto entries = Read32(header.data() + 20);
+    const auto block = Read32(header.data() + 24);
+    const bool valid = bytes == static_cast<ssize_t>(header.size()) &&
+        Read32(header.data()) == 0x50534152 &&
+        entry_size >= 30 && entry_size <= 256 && entries && entries <= 1000000 &&
+        block && block <= 16 * 1024 * 1024 &&
+        toc >= 32 + static_cast<unsigned long long>(entry_size) * entries && toc <= file->size;
+    return valid ? "ready" : "invalid-header";
+}
+
+void log_archives() {
     for (const char* name : {"/patch.psarc", "/build/ps4/main/common.psarc",
                             "/build/ps4/main/sp-common.psarc", "/build/ps4/main/gallery1.psarc"}) {
         auto file = locate(name);
-        const char* outcome = "absent";
-        if (file && !file->directory) {
-            outcome = "unreadable";
-            if (auto fd = open_file(*file)) {
-                std::array<std::uint8_t, 32> header{};
-                ssize_t read_bytes;
-                do { read_bytes = pread(*fd, header.data(), header.size(), 0); }
-                while (read_bytes < 0 && errno == EINTR);
-                close(*fd);
-                if (read_bytes >= 0) {
-                    const auto toc = static_cast<unsigned long long>(Read32(header.data() + 12));
-                    const auto entry_size = Read32(header.data() + 16);
-                    const auto entries = Read32(header.data() + 20);
-                    const auto block = Read32(header.data() + 24);
-                    // Mirror the port's optional PSARC check against the provider descriptor.
-                    const bool valid = read_bytes == static_cast<ssize_t>(header.size()) &&
-                        Read32(header.data()) == 0x50534152 &&
-                        entry_size >= 30 && entry_size <= 256 && entries && entries <= 1000000 &&
-                        block && block <= 16 * 1024 * 1024 &&
-                        toc >= 32 + static_cast<unsigned long long>(entry_size) * entries && toc <= file->size;
-                    outcome = valid ? "ready" : "invalid-header";
-                }
-            }
-        }
-        std::printf("TLOU_ASSETS archive=%s status=%s source=%s\n", name, outcome,
+        std::printf("TLOU_ASSETS archive=%s status=%s source=%s\n", name, archive_status(file),
                     file ? file->path.c_str() : "-");
     }
 }
+}
+
+int tlou_saf_base_ready() {
+    for (const char* name : {"/build/ps4/main/bin.psarc", "/build/ps4/main/core.psarc",
+                            "/build/ps4/main/common.psarc", "/build/ps4/main/sp-common.psarc", "/data.psarc"}) {
+        if (std::string_view(archive_status(locate(name))) == "ready") return true;
+    }
+    auto shader = locate("/build/ps4/main/publish1/bin-2863488/shaders/bytecode/VS_ScreenSpace.vxo");
+    if (shader && !shader->directory && shader->size > 0) {
+        if (auto fd = open_file(*shader)) {
+            char byte;
+            ssize_t count;
+            do { count = pread(*fd, &byte, 1, 0); } while (count < 0 && errno == EINTR);
+            close(*fd);
+            return count == 1;
+        }
+    }
+    return false;
 }
 
 void tlou_saf_shutdown() {
@@ -158,12 +192,13 @@ bool tlou_saf_configure(const std::string& socket, const std::string& token, con
     if (!BachataSaf::Configure(socket, token, hint, work)) return false;
     const bool paired = !otherSocket.empty();
     if (paired && !BachataCompanionSaf::Configure(otherSocket, otherToken, hint, work)) return false;
-    // The physical app0/build entries take priority over the DVD alias, just as
-    // TlouApp0Assets does. Within each layout the update is the upper layer.
-    for (const bool nested : {false, true}) {
-        if (paired && otherIsUpdate) add_roots(true, nested);
-        add_roots(false, nested);
-        if (paired && !otherIsUpdate) add_roots(true, nested);
+    // The update is the upper layer after normalizing both folders to app0.
+    const bool upper = paired && otherIsUpdate;
+    add_roots(upper, false);
+    add_roots(upper, true);
+    if (paired) {
+        add_roots(!upper, false);
+        add_roots(!upper, true);
     }
     return !roots.empty();
 }
@@ -224,13 +259,14 @@ int tlou_saf_list(const char* requested, tlou_saf_entry callback, void* user) {
     callback(user, ".", 1);
     callback(user, "..", 1);
     std::unordered_set<std::string> seen{".", ".."};
+    bool listed = false;
     for (const auto& root : roots) {
         if (root.resource_root && !content_path(*relative)) continue;
         const std::string path = root.name + *relative;
         if (root.companion)
-            list_entries<BachataCompanionSaf::Entry>(BachataCompanionSaf::List, root, path, seen, callback, user);
+            listed |= list_entries<BachataCompanionSaf::Entry>(BachataCompanionSaf::List, root, path, seen, callback, user);
         else
-            list_entries<BachataSaf::Entry>(BachataSaf::List, root, path, seen, callback, user);
+            listed |= list_entries<BachataSaf::Entry>(BachataSaf::List, root, path, seen, callback, user);
     }
-    return 0;
+    return listed ? 0 : -EIO;
 }

@@ -118,11 +118,39 @@ public final class ExternalDirectRuntimeBridge {
             raise ValueError("TLOU AHardwareBuffer presenter source drift")
         adapted = work / "Gow3Present.java"
         adapted.write_text(presenter.replace(marker, SURFACE_METHOD + "\n" + marker), encoding="utf-8")
+        dialogs = (original / "GameChoiceBridge.java").read_text(encoding="utf-8")
+        for old, new in (
+            ("private final File request,response;", "private final File request,response,saveRoot;"),
+            ('this.response=new File(state,"choice.reply");',
+             'this.response=new File(state,"choice.reply");this.saveRoot=new File(state,"user/savedata");'),
+            ('new File(activity.getFilesDir(),"tlou/user/savedata").getCanonicalPath()', 'saveRoot.getCanonicalPath()'),
+            ('RunLog.failure(activity,"Resposta do seletor de saves",e);',
+             'android.util.Log.e("BachataPort","Resposta do seletor de saves",e);'),
+            ('private final Activity activity;', 'private volatile Activity activity;'),
+            ('if(closed || activity.isFinishing() || activity.isDestroyed())return;',
+             'Activity currentHost=TlouFrontend.activity();\n'
+             '            if(closed || currentHost==null)return;\n'
+             '            if(currentHost!=activity){if(dialog!=null)dialog.dismiss();'
+             'dialog=null;activity=currentHost;}'),
+        ):
+            if dialogs.count(old) != 1:
+                raise ValueError("TLOU save dialog source drift")
+            dialogs = dialogs.replace(old, new)
+        dialog_bridge = work / "GameChoiceBridge.java"
+        dialog_bridge.write_text(dialogs, encoding="utf-8")
+        language = (original / "TlouLanguage.java").read_text(encoding="utf-8")
+        language_asset = 'open("ui-translations.tsv")'
+        if language.count(language_asset) != 1:
+            raise ValueError("TLOU language assets source drift")
+        adapted_language = work / "TlouLanguage.java"
+        adapted_language.write_text(language.replace(language_asset, 'open("port-fex/ui-translations.tsv")'),
+                                    encoding="utf-8")
         classes = work / "classes"
         port_classes = ("AudioBridge", "TlouApp0Assets", "PortSettings", "TlouDevicePolicy",
-                        "BuiltinDrivers", "DriverArchive", "TlouLanguage")
+                        "BuiltinDrivers", "DriverArchive",
+                        "GameChoiceProtocol", "SaveChoicePanel", "TlouDialogs")
         subprocess.run(["javac", "--release", "11", "-classpath", f"{android_jar}:{api_classes}",
-                        "-d", str(classes), str(adapted),
+                        "-d", str(classes), str(adapted), str(dialog_bridge), str(adapted_language),
                         *(str(original / f"{name}.java") for name in port_classes),
                         *map(str, sorted((HERE / "java" / PACKAGE).glob("*.java")))], check=True)
         jar = work / "bachata-port.jar"

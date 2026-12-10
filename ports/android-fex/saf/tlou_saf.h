@@ -11,6 +11,7 @@ extern "C" {
 #endif
 typedef void (*tlou_saf_entry)(void*, const char*, int);
 int tlou_saf_configure_from_env(void);
+int tlou_saf_base_ready(void);
 int tlou_saf_enabled(void);
 int tlou_saf_open(const char* path);
 int tlou_saf_stat(const char* path, struct stat* result);

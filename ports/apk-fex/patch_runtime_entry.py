@@ -9,6 +9,8 @@ NATIVE = Path("smali_classes8") / PROCESS / "NativeRuntimeProcessLauncher.smali"
 GLIBC = Path("smali_classes2") / PROCESS / "RuntimeProcessLauncher.smali"
 SESSION = Path("smali_classes8/com/bachatas4/android/service/"
                "EmulationService$runSession$executeSession$1.smali")
+MAIN = Path("smali_classes2/com/bachatas4/android/MainActivity.smali")
+SERVICE = Path("smali_classes2/com/bachatas4/android/service/EmulationService.smali")
 NATIVE_CLASS = "Lcom/bachatas4/android/runtime/process/NativeRuntimeProcessLauncher;"
 REQUEST = "Lcom/bachatas4/android/runtime/process/RuntimeProcessRequest;"
 HANDLE = "Lcom/bachatas4/android/runtime/process/RuntimeProcessHandle;"
@@ -16,6 +18,13 @@ NATIVE_METHOD = ".method public final start(" + REQUEST + (
     "Landroid/view/Surface;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;\n"
 )
 GLIBC_METHOD = f".method public final launch({REQUEST}){HANDLE}\n"
+FRONTEND = "Lro/cobrabm/fexdroid/TlouFrontend;"
+
+
+def replace_once(text: str, marker: str, replacement: str) -> str:
+    if text.count(marker) != 1:
+        raise ValueError(f"Unexpected Bachata frontend anchor {marker!r}")
+    return text.replace(marker, replacement, 1)
 
 
 def replace_method(text: str, declaration: str, marker: str, replacement: str) -> str:
@@ -51,8 +60,25 @@ def patch(root: Path) -> None:
     check = session.read_text(encoding="utf-8")
     if check.count("libbachata_native_runtime.so") != 3:
         raise ValueError("Bachata Bionic runtime path checks changed")
+    main = root / MAIN
+    activity = main.read_text(encoding="utf-8")
+    for name, signature, callback, registers in (
+        ("onCreate", "(Landroid/os/Bundle;)V", "attach(Landroid/app/Activity;)V", "p0"),
+        ("onActivityResult", "(IILandroid/content/Intent;)V",
+         "folderResult(Landroid/app/Activity;IILandroid/content/Intent;)V", "p0, p1, p2, p3"),
+    ):
+        parameters = "p0, p1" if name == "onCreate" else registers
+        marker = (f"    invoke-super {{{parameters}}}, Lcom/bachatas4/android/Hilt_MainActivity;->"
+                  f"{name}{signature}\n")
+        activity = replace_once(activity, marker, marker + f"\n    invoke-static {{{registers}}}, {FRONTEND}->{callback}\n")
+    service = root / SERVICE
+    entry = ".method public onStartCommand(Landroid/content/Intent;II)I\n    .locals 12\n"
+    dispatch = replace_once(service.read_text(encoding="utf-8"), entry,
+                            entry + f"\n    invoke-static {{p1}}, {FRONTEND}->rememberLaunch(Landroid/content/Intent;)V\n")
     native.write_text(native_code, encoding="utf-8")
     glibc.write_text(glibc_code, encoding="utf-8")
+    main.write_text(activity, encoding="utf-8")
+    service.write_text(dispatch, encoding="utf-8")
     session.write_text(
         check.replace("libbachata_native_runtime.so", "libbachata_tlou_probe.so"),
         encoding="utf-8",

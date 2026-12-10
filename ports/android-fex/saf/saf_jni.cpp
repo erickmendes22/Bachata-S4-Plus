@@ -61,6 +61,7 @@ Java_ro_cobrabm_fexdroid_TlouPortSession_stageSafBoot(
                             other_socket, other_token, companion_is_update)) {
         return env->NewStringUTF("Não foi possível abrir a pasta de jogo autorizada no Bachata.");
     }
+    if (!tlou_saf_base_ready()) return env->NewStringUTF("BASE_DATA_REQUIRED");
     constexpr std::pair<std::string_view, std::uint64_t> required[] = {
         {"sce_sys/param.sfo", 1ULL << 20},
         {"sce_module/libc.prx", 128ULL << 20},
