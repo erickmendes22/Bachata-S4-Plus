@@ -53,6 +53,9 @@ ABI_STUBS = {
 }
 
 CONTENT_ABI_STUBS = {
+    "feature/session/SessionViewModel": """public class SessionViewModel {
+        public native void launchWithPortOptions(String title);
+    }""",
     "data/AndroidGameDocumentTree": """public class AndroidGameDocumentTree {
         public AndroidGameDocumentTree(android.content.ContentResolver resolver, String source) {}
         public native java.io.InputStream open(String path) throws java.io.IOException;
@@ -107,8 +110,9 @@ public final class ExternalDirectRuntimeBridge {
 """, encoding="utf-8")
         for name, stub in CONTENT_ABI_STUBS.items():
             path = api.parent.parent / (name + ".java")
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(f"package com.bachatas4.android.{path.parent.name};\n{stub}\n", encoding="utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            package = name.rsplit("/", 1)[0].replace("/", ".")
+            path.write_text(f"package com.bachatas4.android.{package};\n{stub}\n", encoding="utf-8")
         api_classes = work / "api-classes"
         subprocess.run(["javac", "--release", "11", "-classpath", str(android_jar),
                         "-d", str(api_classes), *map(str, (work / "api").rglob("*.java"))], check=True)

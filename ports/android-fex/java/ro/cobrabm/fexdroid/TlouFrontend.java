@@ -23,7 +23,10 @@ public final class TlouFrontend {
 
     public static void attach(Activity activity) {
         host = new WeakReference<>(activity);
+        TlouLaunchOptions.initialize(activity);
     }
+
+    static boolean supports(String title) { return title != null && TITLES.contains(title); }
 
     static Activity activity() {
         Activity current = host.get();
@@ -33,7 +36,7 @@ public final class TlouFrontend {
     public static void rememberLaunch(Intent launch) {
         if (launch == null || !"com.bachatas4.android.action.START_EMULATION".equals(launch.getAction())) return;
         String title = launch.getStringExtra("game_id");
-        lastLaunch = title != null && TITLES.contains(title) ? new Intent(launch) : null;
+        lastLaunch = supports(title) ? new Intent(launch) : null;
     }
 
     static void requestBase(String title) {

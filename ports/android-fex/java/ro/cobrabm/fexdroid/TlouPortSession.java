@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** Launches the actual TLOU port using an attached Bachata Surface. */
 public final class TlouPortSession implements RuntimeProcessHandle {
@@ -189,12 +191,21 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         return Files.move(staged, installed);
     }
 
-    private static void prepare(Path nativeDir, Path tools, Path game, Path update, Path prepared, File log)
+    private static String prepare(Context context, Path nativeDir, Path tools, Path game, Path update,
+                                  Path prepared, Path log)
             throws IOException, InterruptedException {
+        File options;
+        try {
+            TlouLaunchOptions.initialize(context);
+            options = PortSettings.patchOptions(context);
+        } catch (Exception failure) {
+            throw new IOException("Falha ao gravar as opções de patches do port.", failure);
+        }
         List<String> args = new ArrayList<>(List.of(
                 nativeDir.resolve("libbachata_tlou_python.so").toString(),
                 tools.resolve("source/android/device_prepare.py").toString(),
-                "--game", game.toString(), "--out", prepared.toString()));
+                "--game", game.toString(), "--out", prepared.toString(),
+                "--options", options.getAbsolutePath()));
         if (update != null) {
             args.add("--update");
             args.add(update.toString());
@@ -205,7 +216,8 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         env.put("PYTHONHOME", tools.resolve("python").toString());
         env.put("PYTHONUTF8", "1");
         env.put("PYTHONUNBUFFERED", "1");
-        Process python = build.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log)).start();
+        Process python = build.redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
         try {
             if (python.waitFor() != 0)
                 throw new IOException("O preparador do port rejeitou os arquivos do jogo. Veja o diagnóstico.");
@@ -213,13 +225,33 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             python.destroyForcibly();
             throw cancelled;
         }
+        Path report = prepared.resolve("patch-validation.json");
+        boolean hasPatches = Files.isRegularFile(prepared.resolve("patches.bin"));
+        try {
+            if (Files.notExists(report) && !hasPatches) {
+                JSONObject requested = new JSONObject(Files.readString(options.toPath()));
+                for (String cheat : PortSettings.CHEATS) {
+                    if (requested.getBoolean(cheat)) throw new IOException("Cheats exigem eboot 1.11 verificado.");
+                }
+                return "original";
+            }
+            JSONObject result = new JSONObject(Files.readString(report));
+            String resolution = result.getString("resolution");
+            if (!hasPatches || !result.getBoolean("validated")
+                    || !List.of("original", "720", "540", "360").contains(resolution))
+                throw new IOException("O preparador do port retornou patches sem validação.");
+            Files.writeString(log, "BACHATA_PORT_PATCHES version=" + result.getString("game_version")
+                    + " requested=" + result.getString("requested_resolution") + " resolution=" + resolution
+                    + " selected=" + result.getJSONArray("selected") + "\n", StandardOpenOption.APPEND);
+            return resolution;
+        } catch (JSONException failure) {
+            throw new IOException("Relatório de validação de patches inválido.", failure);
+        }
     }
 
     private static void configurePort(Context context, Map<String, String> env, Path output,
-                                      Path driver) throws IOException {
-        // The preparer builds the original 1080p game raster. Reuse its Android
-        // renderer settings for that raster, independent of the output surface.
-        PortSettings.environment(context, env, "original");
+                                      Path driver, String resolution) throws IOException {
+        PortSettings.environment(context, env, resolution);
         env.remove("TLOU_AOT_SPLIT_PRIME");
         // GameActivity's retail memory contract prevents the devkit debug arena.
         env.put("GOW3_DMEM_REPORT_MB", "4608");
@@ -314,7 +346,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             File log = output.toFile();
             Path tools = installTools(context, work, state);
             Path update = safSocket == null ? TlouContentPair.localUpdate(game, safRoot) : null;
-            prepare(nativeDir, tools, game, update, prepared, log);
+            String resolution = prepare(context, nativeDir, tools, game, update, prepared, output);
             Path app0 = prepared.resolve("tlou-view");
             if (safSocket == null)
                 Files.writeString(output, TlouApp0Assets.ensure(app0.toFile()) + "\n", StandardOpenOption.APPEND);
@@ -368,7 +400,7 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 env.put("GOW3_VULKAN_DRIVER", driver.toString());
                 env.put("LD_LIBRARY_PATH", nativeDir + File.pathSeparator + driver.getParent());
             }
-            configurePort(context, env, output, driver);
+            configurePort(context, env, output, driver, resolution);
             choices = startChoices(state, pad);
             audio = new AudioBridge(fifo.toFile());
             audio.start();

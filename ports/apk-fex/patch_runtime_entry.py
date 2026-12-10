@@ -11,6 +11,7 @@ SESSION = Path("smali_classes8/com/bachatas4/android/service/"
                "EmulationService$runSession$executeSession$1.smali")
 MAIN = Path("smali_classes2/com/bachatas4/android/MainActivity.smali")
 SERVICE = Path("smali_classes2/com/bachatas4/android/service/EmulationService.smali")
+VIEW_MODEL = Path("smali_classes2/com/bachatas4/android/feature/session/SessionViewModel.smali")
 NATIVE_CLASS = "Lcom/bachatas4/android/runtime/process/NativeRuntimeProcessLauncher;"
 REQUEST = "Lcom/bachatas4/android/runtime/process/RuntimeProcessRequest;"
 HANDLE = "Lcom/bachatas4/android/runtime/process/RuntimeProcessHandle;"
@@ -19,6 +20,8 @@ NATIVE_METHOD = ".method public final start(" + REQUEST + (
 )
 GLIBC_METHOD = f".method public final launch({REQUEST}){HANDLE}\n"
 FRONTEND = "Lro/cobrabm/fexdroid/TlouFrontend;"
+VIEW_MODEL_CLASS = "Lcom/bachatas4/android/feature/session/SessionViewModel;"
+LAUNCH = ".method public final launch(Ljava/lang/String;)V\n"
 
 
 def replace_once(text: str, marker: str, replacement: str) -> str:
@@ -75,10 +78,22 @@ def patch(root: Path) -> None:
     entry = ".method public onStartCommand(Landroid/content/Intent;II)I\n    .locals 12\n"
     dispatch = replace_once(service.read_text(encoding="utf-8"), entry,
                             entry + f"\n    invoke-static {{p1}}, {FRONTEND}->rememberLaunch(Landroid/content/Intent;)V\n")
+    view_model = root / VIEW_MODEL
+    launch = replace_once(view_model.read_text(encoding="utf-8"), LAUNCH,
+                          LAUNCH + "    .locals 1\n\n"
+                          "    invoke-static {p0, p1}, Lro/cobrabm/fexdroid/TlouLaunchOptions;->confirm"
+                          f"({VIEW_MODEL_CLASS}Ljava/lang/String;)Z\n"
+                          "    move-result v0\n"
+                          "    if-nez v0, :done\n"
+                          f"    invoke-virtual {{p0, p1}}, {VIEW_MODEL_CLASS}->launchWithPortOptions(Ljava/lang/String;)V\n"
+                          "    :done\n"
+                          "    return-void\n"
+                          ".end method\n\n.method public final launchWithPortOptions(Ljava/lang/String;)V\n")
     native.write_text(native_code, encoding="utf-8")
     glibc.write_text(glibc_code, encoding="utf-8")
     main.write_text(activity, encoding="utf-8")
     service.write_text(dispatch, encoding="utf-8")
+    view_model.write_text(launch, encoding="utf-8")
     session.write_text(
         check.replace("libbachata_native_runtime.so", "libbachata_tlou_probe.so"),
         encoding="utf-8",

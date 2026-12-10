@@ -15,8 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
-      BASE_RUN: '48587385470'
-      BASE_REVISION: 99ef56e4254dd91680532fb996e4f81a73ad4aab
+      BASE_RUN: '48592192265'
+      BASE_REVISION: 65556544ea14e34282c7abf04de545f220f93fbf
       TLOU_JOBS: '2'
       TLOU_CPU_BACKEND: fex
     steps:
@@ -86,6 +86,11 @@ jobs:
           cc -std=c11 -O2 -Wall -Wextra -Werror -pthread -DGOW3_ANDROID_CHOICES_TEST \
             -I gow3_pc -I gow3_pc/src gow3_pc/tests/test_services.c -lm -o "$test_dir/android-save-services"
           "$test_dir/android-save-services"
+      - name: Validate the port's startup fixes and 720p profile on cached launches
+        run: |
+          set -euo pipefail
+          python3 ports/android-fex/test_launch_patches.py out/tlou
+          python3 -m unittest discover -s out/tlou/android/tests -p 'test_*patches.py'
       - uses: actions/cache@v4
         with:
           path: |
@@ -117,7 +122,7 @@ jobs:
           test "$(jq -r .conclusion <<< "$run")" = success
       - uses: actions/download-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-Assets
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Base
           path: out/port-apk/baseline
           run-id: ${{ env.BASE_RUN }}
           github-token: ${{ github.token }}
@@ -130,11 +135,14 @@ jobs:
           llvm="$TLOU_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           saf="$PWD/ports/android-fex/saf"
           baseline="$PWD/out/port-apk/baseline"
-          base_apk="$baseline/Bachata-Plus-TLOU-Port-FEX-SAF-Assets.apk"
+          base_apk="$baseline/Bachata-Plus-TLOU-Port-FEX-SAF-Base.apk"
           (cd "$baseline" && sha256sum -c SHA256SUMS)
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$base_apk" > "$baseline/signer.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: d04ef2a865f8ed5ab8f98321be93ed2881eaa64f844fbaf480e18a8336620a72' "$baseline/signer.txt"
           python3 "$saf/stage_saf.py" seed "$base_apk" "$stage" --revision "$BASE_REVISION"
+          for source in android/device_prepare.py android/tlou_patches.py android/tlou_bionic.py tools/probe_tlou.py; do
+            unzip -p "$stage/assets/port-fex/tlou-tools.zip" "source/$source" | cmp - "out/tlou/$source"
+          done
           python3 "$saf/stage_saf.py" prepare out/tlou "$stage"
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -shared -fPIC -pthread -I"$work/saf-build" \
             "$saf/tlou_saf.cpp" "$work"/saf-build/*.cpp -o "$work/libassets-test.so"
@@ -189,7 +197,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX-SAF-Base.apk
+          name=Bachata-Plus-TLOU-Port-FEX-SAF-Patches.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -197,9 +205,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-Base
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Patches
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Base.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Patches.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error

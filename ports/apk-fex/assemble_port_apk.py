@@ -97,10 +97,11 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
     dex["classes16.dex"] = (stage / "dex/classes.dex").read_bytes()
     for name, markers in {
         "classes2.dex": (b"Use um driver Android direto para iniciar o port FEX.",
-                         b"rememberLaunch", b"folderResult"),
+                         b"rememberLaunch", b"folderResult", b"launchWithPortOptions"),
         "classes8.dex": (b"Lro/cobrabm/fexdroid/TlouPortSession;",),
         "classes16.dex": (b"Lro/cobrabm/fexdroid/TlouApp0Assets;",
-                          b"Lro/cobrabm/fexdroid/GameChoiceBridge;"),
+                          b"Lro/cobrabm/fexdroid/GameChoiceBridge;", b"--options",
+                          b"BACHATA_PORT_PATCHES version="),
     }.items():
         if not dex[name].startswith(b"dex\n") or any(marker not in dex[name] for marker in markers):
             raise ValueError(f"Port launch wiring is missing in {name}")
