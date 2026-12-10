@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "port_patches.h"
+
+#include <array>
+#include <cstdlib>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string_view>
+#include <utility>
+#include "common/memory_patcher.h"
+#include "common/patch_repository.h"
+#include "stability_profiles.h"
+
+namespace {
+std::string app_version;
+BachataPatchMapped validate_range;
+void* range_context;
+
+std::filesystem::path setting(const char* name) {
+    if (const auto* value = std::getenv(name)) return value;
+    return {};
+}
+
+uint32_t little(const std::string& file, size_t offset, size_t count) {
+    uint32_t value = 0;
+    for (size_t i = 0; i < count; ++i) value |= uint32_t(uint8_t(file[offset + i])) << (8 * i);
+    return value;
+}
+
+std::pair<std::string, std::string> read_sfo(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input || input.tellg() < 20 || input.tellg() > 1024 * 1024) return {};
+    std::string file(static_cast<size_t>(input.tellg()), '\0');
+    input.seekg(0);
+    if (!input.read(file.data(), file.size()) || file.compare(0, 4, "\0PSF", 4) != 0) return {};
+    const auto keys = little(file, 8, 4);
+    const auto data = little(file, 12, 4);
+    const auto count = little(file, 16, 4);
+    if (data > file.size() || keys > data || count > (file.size() - 20) / 16 || 20 + count * 16 > keys)
+        return {};
+    std::pair<std::string, std::string> identity;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto offset = 20 + i * 16;
+        const auto key = size_t(keys) + little(file, offset, 2);
+        const auto value = size_t(data) + little(file, offset + 12, 4);
+        const auto length = little(file, offset + 4, 4);
+        if (key >= data || value >= file.size() || length > file.size() - value) continue;
+        const auto key_end = file.find('\0', key);
+        const auto value_end = file.find('\0', value);
+        if (key_end >= data || value_end >= value + length) continue;
+        const auto name = std::string_view(file).substr(key, key_end - key);
+        if (name == "TITLE_ID") identity.first = file.substr(value, value_end - value);
+        if (name == "APP_VER") identity.second = file.substr(value, value_end - value);
+    }
+    return identity;
+}
+
+void stability(const std::filesystem::path& app0) {
+    const auto directory = setting("BACHATA_PORT_STABILITY");
+    if (directory.empty()) return;
+    const auto sha = PatchRepository::Sha256File(app0 / "eboot.bin");
+    if (!sha) return;
+    for (const auto& [known, xml] : stability_profiles) {
+        if (*sha == known) {
+            MemoryPatcher::ApplyLegacyPatchesFromXML(directory / xml);
+            return;
+        }
+    }
+}
+
+void legacy(const std::filesystem::path& runtime, const std::string& title) {
+    if (runtime.empty()) return;
+    const auto directory = runtime / "user/patches/bachata-official";
+    std::error_code error;
+    for (const auto& file : std::filesystem::directory_iterator(directory, error)) {
+        if (file.path().extension() != ".xml" || !file.is_regular_file()) continue;
+        if (MemoryPatcher::EnumeratePatchTitleIds(file.path()).contains(title))
+            MemoryPatcher::ApplyLegacyPatchesFromXML(file.path());
+    }
+}
+}
+
+std::string BachataPortAppVersion() { return app_version; }
+
+bool BachataPortMapped(uint64_t offset, uint64_t size) {
+    return validate_range && validate_range(range_context, offset, size) != 0;
+}
+
+extern "C" void bachata_apply_port_patches(void* image, uint64_t size, const char* app0,
+                                          BachataPatchMapped mapped, void* context) {
+    if (!app0 || !image || !size) return;
+    try {
+        const std::filesystem::path game = app0;
+        auto [title, version] = read_sfo(game / "sce_sys/param.sfo");
+        if (!PatchRepository::ValidateCusa(title) || version.empty()) {
+            std::fputs("PATCH_SESSION_REJECTED reason=game_metadata_unavailable\n", stderr);
+            return;
+        }
+        MemoryPatcher::ResetSession();
+        MemoryPatcher::g_eboot_address = reinterpret_cast<uintptr_t>(image);
+        MemoryPatcher::g_eboot_image_size = size;
+        app_version = version;
+        validate_range = mapped;
+        range_context = context;
+        const auto session = setting("BACHATA_MANAGED_PATCH_SESSION");
+        if (!session.empty()) {
+            MemoryPatcher::ApplyManagedSessionFile(session, setting("BACHATA_PATCH_STORAGE"), title, version);
+        } else {
+            legacy(setting("BACHATA_PATCH_RUNTIME"), title);
+        }
+        stability(game);
+    } catch (const std::exception& failure) {
+        std::fprintf(stderr, "PATCH_SESSION_REJECTED reason=%s\n", failure.what());
+    }
+}

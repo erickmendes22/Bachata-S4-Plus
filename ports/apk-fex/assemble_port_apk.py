@@ -23,7 +23,8 @@ PORT_FILES = {
     "libbachata_port_saf.so": "lib/libbachata_port_saf.so",
     "libc++_shared.so": "lib/libc++_shared.so",
 }
-EXTRA_LIBRARIES = {"libbachata_tlou_python.so", "libpython3.13.so", "libbachata_port_control.so"}
+EXTRA_LIBRARIES = {"libbachata_tlou_python.so", "libpython3.13.so", "libbachata_port_control.so",
+                   "libbachata_patch_domain.so"}
 
 
 def sha(data: bytes) -> str:
@@ -97,11 +98,11 @@ def assemble(base_path, stage, rebuilt_path, output, revision):
     dex["classes16.dex"] = (stage / "dex/classes.dex").read_bytes()
     for name, markers in {
         "classes2.dex": (b"Use um driver Android direto para iniciar o port FEX.",
-                         b"rememberLaunch", b"folderResult", b"launchWithPortOptions"),
+                         b"rememberLaunch", b"folderResult", b"getPatchSessionPath", b"getSafMount"),
         "classes8.dex": (b"Lro/cobrabm/fexdroid/TlouPortSession;",),
         "classes16.dex": (b"Lro/cobrabm/fexdroid/TlouApp0Assets;",
-                          b"Lro/cobrabm/fexdroid/GameChoiceBridge;", b"--options",
-                          b"BACHATA_PORT_PATCHES version="),
+                          b"Lro/cobrabm/fexdroid/GameChoiceBridge;", b"BACHATA_MANAGED_PATCH_SESSION",
+                          b"Lro/cobrabm/fexdroid/PortProcess;"),
     }.items():
         if not dex[name].startswith(b"dex\n") or any(marker not in dex[name] for marker in markers):
             raise ValueError(f"Port launch wiring is missing in {name}")

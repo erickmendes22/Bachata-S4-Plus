@@ -11,6 +11,7 @@ import android.view.Surface;
 import com.bachatas4.android.bridge.ExternalDirectRuntimeBridge;
 import com.bachatas4.android.runtime.process.RuntimeProcessHandle;
 import com.bachatas4.android.runtime.process.RuntimeProcessRequest;
+import com.bachatas4.android.runtime.process.SafRuntimeMount;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -27,8 +28,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
-import org.json.JSONException;
-import org.json.JSONObject;
 
 /** Launches the actual TLOU port using an attached Bachata Surface. */
 public final class TlouPortSession implements RuntimeProcessHandle {
@@ -40,7 +39,9 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     private static final AtomicBoolean ACTIVE = new AtomicBoolean();
     private static final String SAF_SOCKET = "--bachata-saf-socket";
     private static final String SAF_TOKEN = "--bachata-saf-token";
-    private final Process child;
+    private final PortProcess processes = new PortProcess();
+    private final Thread worker;
+    private volatile Integer exitCode;
     private final CountDownLatch stopped = new CountDownLatch(1);
 
     private static final class MissingBaseException extends IOException {
@@ -58,41 +59,8 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     private static native String stageSafBoot(String socket, String token, String hint, String output,
                                              String otherSocket, String otherToken, boolean otherIsUpdate);
 
-    private TlouPortSession(Process child, long control, AudioBridge audio, Path work,
-                            long initialFrames, boolean ownsBroker, TlouContentPair pair,
-                            GameChoiceBridge choices) {
-        this.child = child;
-        Thread monitor = new Thread(() -> {
-            int cause = -1;
-            try {
-                long previousFrames = initialFrames;
-                boolean exited;
-                do {
-                    exited = child.waitFor(20, TimeUnit.MILLISECONDS);
-                    long frames = Gow3Present.framesIfLoaded();
-                    if (frames > previousFrames) {
-                        reportFrames(control, previousFrames == initialFrames, frames - previousFrames);
-                        previousFrames = frames;
-                    }
-                } while (!exited);
-                cause = child.exitValue();
-            } catch (InterruptedException cancelled) {
-                child.destroyForcibly();
-                Thread.currentThread().interrupt();
-            } finally {
-                disconnectControl(control, cause < 0 ? 1 : cause);
-                Gow3Present.stop();
-                audio.stop();
-                if (choices != null) choices.close();
-                if (pair != null) pair.close();
-                if (ownsBroker) ExternalDirectRuntimeBridge.close();
-                removeSessionFiles(work);
-                ACTIVE.set(false);
-                stopped.countDown();
-            }
-        }, "tlou-port-session");
-        monitor.setDaemon(true);
-        monitor.start();
+    private TlouPortSession(Context context, RuntimeProcessRequest request, Surface surface) {
+        worker = new Thread(() -> run(context, request, surface), "tlou-port-session");
     }
 
     private static Path gameDirectory(List<String> args) throws IOException {
@@ -191,21 +159,12 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         return Files.move(staged, installed);
     }
 
-    private static String prepare(Context context, Path nativeDir, Path tools, Path game, Path update,
-                                  Path prepared, Path log)
+    private void prepare(Path nativeDir, Path tools, Path game, Path update, Path prepared, Path log)
             throws IOException, InterruptedException {
-        File options;
-        try {
-            TlouLaunchOptions.initialize(context);
-            options = PortSettings.patchOptions(context);
-        } catch (Exception failure) {
-            throw new IOException("Falha ao gravar as opções de patches do port.", failure);
-        }
         List<String> args = new ArrayList<>(List.of(
                 nativeDir.resolve("libbachata_tlou_python.so").toString(),
                 tools.resolve("source/android/device_prepare.py").toString(),
-                "--game", game.toString(), "--out", prepared.toString(),
-                "--options", options.getAbsolutePath()));
+                "--game", game.toString(), "--out", prepared.toString()));
         if (update != null) {
             args.add("--update");
             args.add(update.toString());
@@ -216,42 +175,24 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         env.put("PYTHONHOME", tools.resolve("python").toString());
         env.put("PYTHONUTF8", "1");
         env.put("PYTHONUNBUFFERED", "1");
-        Process python = build.redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
+        Process python = processes.start(build.redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())));
+        if (python.waitFor() != 0) throw new IOException("O preparador do port rejeitou os arquivos do jogo.");
+        processes.checkpoint();
+    }
+
+    private static void log(Path output, String message) {
         try {
-            if (python.waitFor() != 0)
-                throw new IOException("O preparador do port rejeitou os arquivos do jogo. Veja o diagnóstico.");
-        } catch (InterruptedException cancelled) {
-            python.destroyForcibly();
-            throw cancelled;
-        }
-        Path report = prepared.resolve("patch-validation.json");
-        boolean hasPatches = Files.isRegularFile(prepared.resolve("patches.bin"));
-        try {
-            if (Files.notExists(report) && !hasPatches) {
-                JSONObject requested = new JSONObject(Files.readString(options.toPath()));
-                for (String cheat : PortSettings.CHEATS) {
-                    if (requested.getBoolean(cheat)) throw new IOException("Cheats exigem eboot 1.11 verificado.");
-                }
-                return "original";
-            }
-            JSONObject result = new JSONObject(Files.readString(report));
-            String resolution = result.getString("resolution");
-            if (!hasPatches || !result.getBoolean("validated")
-                    || !List.of("original", "720", "540", "360").contains(resolution))
-                throw new IOException("O preparador do port retornou patches sem validação.");
-            Files.writeString(log, "BACHATA_PORT_PATCHES version=" + result.getString("game_version")
-                    + " requested=" + result.getString("requested_resolution") + " resolution=" + resolution
-                    + " selected=" + result.getJSONArray("selected") + "\n", StandardOpenOption.APPEND);
-            return resolution;
-        } catch (JSONException failure) {
-            throw new IOException("Relatório de validação de patches inválido.", failure);
+            Files.writeString(output, "BACHATA_PORT " + message + "\n", StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
+        } catch (IOException failure) {
+            android.util.Log.w("BachataPort", message, failure);
         }
     }
 
     private static void configurePort(Context context, Map<String, String> env, Path output,
-                                      Path driver, String resolution) throws IOException {
-        PortSettings.environment(context, env, resolution);
+                                      Path driver) throws IOException {
+        PortSettings.environment(context, env, "original");
         env.remove("TLOU_AOT_SPLIT_PRIME");
         // GameActivity's retail memory contract prevents the devkit debug arena.
         env.put("GOW3_DMEM_REPORT_MB", "4608");
@@ -302,6 +243,12 @@ public final class TlouPortSession implements RuntimeProcessHandle {
     public static RuntimeProcessHandle launch(Context context, RuntimeProcessRequest request, Surface surface) {
         if (!ACTIVE.compareAndSet(false, true))
             throw new IllegalStateException("Uma sessão do port já está em execução.");
+        TlouPortSession session = new TlouPortSession(context, request, surface);
+        session.worker.start();
+        return session;
+    }
+
+    private void run(Context context, RuntimeProcessRequest request, Surface surface) {
         AudioBridge audio = null;
         long control = 0;
         boolean presenting = false;
@@ -309,7 +256,12 @@ public final class TlouPortSession implements RuntimeProcessHandle {
         TlouContentPair pair = null;
         GameChoiceBridge choices = null;
         Path work = null;
+        Path output = request.getOutputPath();
+        String phase = "open-session";
+        int status = 1;
         try {
+            processes.checkpoint();
+            log(output, "phase=" + phase);
             Path nativeDir = new File(context.getApplicationInfo().nativeLibraryDir).toPath();
             Path state = Files.createDirectories(context.getFilesDir().toPath().resolve("tlou-fex"));
             work = Files.createTempDirectory(state, "s");
@@ -321,16 +273,17 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 if (attempt < 20) Thread.sleep(50);
             }
             if (control == 0) throw new IOException("Falha na conexão entre o port e o Bachata.");
-            Path output = request.getOutputPath();
-            Files.writeString(output, "BACHATA_PORT_CONTROL connected\n", StandardOpenOption.CREATE,
-                    StandardOpenOption.APPEND);
+            phase = "game-storage";
+            log(output, "phase=" + phase);
 
             File override = request.getOverrideRoot().toFile();
             List<String> requested = request.getArguments();
-            List<String> launchArgs = ExternalDirectRuntimeBridge.nativeArguments(requested, override);
-            ownsBroker = !requested.contains(SAF_SOCKET) && launchArgs.contains(SAF_SOCKET);
-            String safSocket = option(launchArgs, SAF_SOCKET);
-            String safToken = option(launchArgs, SAF_TOKEN);
+            SafRuntimeMount mount = request.getSafMount();
+            List<String> launchArgs = mount == null ?
+                    ExternalDirectRuntimeBridge.nativeArguments(requested, override) : requested;
+            ownsBroker = mount == null && !requested.contains(SAF_SOCKET) && launchArgs.contains(SAF_SOCKET);
+            String safSocket = mount == null ? option(launchArgs, SAF_SOCKET) : mount.getSocketName();
+            String safToken = mount == null ? option(launchArgs, SAF_TOKEN) : mount.getToken();
             if ((safSocket == null) != (safToken == null))
                 throw new IOException("Conexão incompleta com a pasta autorizada do Bachata.");
             String safRoot = override.getName();
@@ -346,7 +299,9 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             File log = output.toFile();
             Path tools = installTools(context, work, state);
             Path update = safSocket == null ? TlouContentPair.localUpdate(game, safRoot) : null;
-            String resolution = prepare(context, nativeDir, tools, game, update, prepared, output);
+            phase = "link-game";
+            log(output, "phase=" + phase);
+            prepare(nativeDir, tools, game, update, prepared, output);
             Path app0 = prepared.resolve("tlou-view");
             if (safSocket == null)
                 Files.writeString(output, TlouApp0Assets.ensure(app0.toFile()) + "\n", StandardOpenOption.APPEND);
@@ -357,12 +312,6 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                     "--low-image", "--no-game-hooks", "--timeout", "0",
                     "--content-profile", prepared.resolve("content.bin").toString(),
                     "--app0", app0.toString(), "--user", user.toString()));
-            Path patches = prepared.resolve("patches.bin");
-            if (Files.isRegularFile(patches)) {
-                args.add("--patches");
-                args.add(patches.toString());
-            }
-
             ProcessBuilder runtime = new ProcessBuilder(args).directory(app0.toFile())
                     .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log));
             Map<String, String> env = runtime.environment();
@@ -375,6 +324,18 @@ public final class TlouPortSession implements RuntimeProcessHandle {
             env.put("GOW3_PAD_QUIET", "1");
             env.put("GOW3_PRESENT_SOCKET", present.toString());
             env.put("GOW3_GPU_USER_DIR", state.toString());
+            env.put("BACHATA_PATCH_STORAGE", context.getFilesDir().getAbsolutePath());
+            env.put("BACHATA_PATCH_RUNTIME", request.getRuntimeRoot().toString());
+            env.put("BACHATA_PORT_STABILITY", tools.resolve("stability").toString());
+            env.remove("BACHATA_MANAGED_PATCH_SESSION");
+            String managed = request.getPatchSessionPath();
+            if (managed != null && !managed.isEmpty()) {
+                Path storage = context.getFilesDir().toPath().toRealPath();
+                Path session = storage.resolve(managed).normalize();
+                if (session.startsWith(storage) && Files.isRegularFile(session) && session.toRealPath().startsWith(storage))
+                    env.put("BACHATA_MANAGED_PATCH_SESSION", session.toString());
+                else env.put("BACHATA_MANAGED_PATCH_SESSION", work.resolve("missing-patch-session").toString());
+            }
             env.put("TMPDIR", work.toString());
             env.remove("BACHATA_PORT_SAF_SOCKET");
             env.remove("BACHATA_PORT_SAF_TOKEN");
@@ -400,40 +361,83 @@ public final class TlouPortSession implements RuntimeProcessHandle {
                 env.put("GOW3_VULKAN_DRIVER", driver.toString());
                 env.put("LD_LIBRARY_PATH", nativeDir + File.pathSeparator + driver.getParent());
             }
-            configurePort(context, env, output, driver, resolution);
+            configurePort(context, env, output, driver);
+            processes.checkpoint();
+            phase = "start-fex";
+            log(output, "phase=" + phase);
             choices = startChoices(state, pad);
             audio = new AudioBridge(fifo.toFile());
             audio.start();
             if (audio.awaitReady(5000)) env.put("GOW3_AUDIO_FIFO", fifo.toString());
             else env.put("GOW3_AUDIO", "none");
-            String status = Gow3Present.startForPort(surface, present.toString());
+            String presenter = Gow3Present.startForPort(surface, present.toString());
             presenting = true;
-            if (!"present running".equals(status)) throw new IOException(status);
-            long initialFrames = Gow3Present.framesIfLoaded();
-            return new TlouPortSession(runtime.start(), control, audio, work, initialFrames, ownsBroker, pair, choices);
-        } catch (IOException | RuntimeException | InterruptedException problem) {
-            if (problem instanceof InterruptedException) Thread.currentThread().interrupt();
-            if (control != 0) disconnectControl(control, 1);
-            if (presenting) Gow3Present.stop();
-            if (audio != null) audio.stop();
-            if (choices != null) choices.close();
-            if (pair != null) pair.close();
-            if (ownsBroker) ExternalDirectRuntimeBridge.close();
-            removeSessionFiles(work);
-            ACTIVE.set(false);
-            if (problem instanceof MissingBaseException) TlouFrontend.requestBase(((MissingBaseException) problem).title);
-            throw new IllegalStateException("Falha ao iniciar o port FEX de The Last of Us. "
-                    + problem.getMessage(), problem);
+            if (!"present running".equals(presenter)) throw new IOException(presenter);
+            long previousFrames = Gow3Present.framesIfLoaded();
+            boolean firstFrame = true;
+            Process child = processes.start(runtime);
+            phase = "wait-first-frame";
+            log(output, "phase=" + phase);
+            while (!child.waitFor(20, TimeUnit.MILLISECONDS)) {
+                processes.checkpoint();
+                long frames = Gow3Present.framesIfLoaded();
+                if (frames > previousFrames) {
+                    reportFrames(control, firstFrame, frames - previousFrames);
+                    if (firstFrame) log(output, "phase=running");
+                    firstFrame = false;
+                    phase = "running";
+                    previousFrames = frames;
+                }
+            }
+            status = child.exitValue();
+        } catch (InterruptedException cancelled) {
+            status = 143;
+        } catch (IOException | RuntimeException | LinkageError failure) {
+            log(output, "error phase=" + phase + " " + android.util.Log.getStackTraceString(failure));
+            if (!processes.cancelled() && failure instanceof MissingBaseException)
+                TlouFrontend.requestBase(((MissingBaseException) failure).title);
+        } finally {
+            Thread.interrupted();
+            if (processes.cancelled()) status = 143;
+            exitCode = status;
+            int result = status;
+            log(output, "stopped phase=" + phase + " exit=" + result + " cancelled=" + processes.cancelled());
+            try {
+                cleanup(processes::terminate);
+                // Send Stopped before detaching the renderer or closing a folder provider.
+                final long sessionControl = control;
+                if (sessionControl != 0) cleanup(() -> disconnectControl(sessionControl, result));
+                stopped.countDown();
+                if (audio != null) cleanup(audio::stop);
+                if (choices != null) cleanup(choices::close);
+                if (presenting) cleanup(Gow3Present::stop);
+                if (pair != null) cleanup(pair::close);
+                if (ownsBroker) cleanup(ExternalDirectRuntimeBridge::close);
+                removeSessionFiles(work);
+            } finally {
+                ACTIVE.set(false);
+                stopped.countDown();
+            }
         }
     }
 
-    @Override public void destroy() { child.destroy(); }
-    @Override public void destroyForcibly() { child.destroyForcibly(); }
-    @Override public boolean isAlive() { return stopped.getCount() != 0; }
+    private static void cleanup(Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException | LinkageError failure) {
+            android.util.Log.w("BachataPort", "Falha ao encerrar etapa da sessão", failure);
+        }
+    }
+
+    @Override public void destroy() {
+        processes.stop();
+        worker.interrupt();
+    }
+    @Override public void destroyForcibly() { destroy(); }
+    @Override public boolean isAlive() { return exitCode == null; }
     @Override public boolean waitFor(long time, TimeUnit unit) throws InterruptedException {
         return stopped.await(time, unit);
     }
-    @Override public Integer getExitCode() {
-        return child.isAlive() ? null : child.exitValue();
-    }
+    @Override public Integer getExitCode() { return exitCode; }
+
 }

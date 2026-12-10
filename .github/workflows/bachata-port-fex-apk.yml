@@ -15,8 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
-      BASE_RUN: '48592192265'
-      BASE_REVISION: 65556544ea14e34282c7abf04de545f220f93fbf
+      BASE_RUN: '48610653904'
+      BASE_REVISION: 67be70481652984433a7f6118473f78d42a16409
       TLOU_JOBS: '2'
       TLOU_CPU_BACKEND: fex
     steps:
@@ -31,8 +31,10 @@ jobs:
           test_dir="$(mktemp -d)"
           sources=ports/android-fex
           javac -d "$test_dir" "$sources/java/ro/cobrabm/fexdroid/BachataControlSocket.java" \
-            "$sources/BachataControlSocketTest.java"
+            "$sources/BachataControlSocketTest.java" "$sources/java/ro/cobrabm/fexdroid/PortProcess.java" \
+            "$sources/PortProcessTest.java"
           java -cp "$test_dir" ro.cobrabm.fexdroid.BachataControlSocketTest "$test_dir"
+          java -cp "$test_dir" ro.cobrabm.fexdroid.PortProcessTest
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;36.0.0 ndk;29.0.14206865'
@@ -53,8 +55,14 @@ jobs:
           repository: zenithblue-oss/shadps4-arm64
           ref: be6bc2e9c60799e071dd2fafa6216e8d80ec619c
           path: out/bachata-control
-          sparse-checkout: src/platform/bachata
+          sparse-checkout: |
+            src/platform/bachata
+            src/common
+            externals/json
+            externals/pugixml
           persist-credentials: false
+      - name: Fetch the Bachata patch engine's pinned dependencies
+        run: git -C out/bachata-control submodule update --init --depth 1 externals/json externals/pugixml
       - name: Verify the port's retail memory and Android device policies
         run: |
           set -euo pipefail
@@ -86,11 +94,6 @@ jobs:
           cc -std=c11 -O2 -Wall -Wextra -Werror -pthread -DGOW3_ANDROID_CHOICES_TEST \
             -I gow3_pc -I gow3_pc/src gow3_pc/tests/test_services.c -lm -o "$test_dir/android-save-services"
           "$test_dir/android-save-services"
-      - name: Validate the port's startup fixes and 720p profile on cached launches
-        run: |
-          set -euo pipefail
-          python3 ports/android-fex/test_launch_patches.py out/tlou
-          python3 -m unittest discover -s out/tlou/android/tests -p 'test_*patches.py'
       - uses: actions/cache@v4
         with:
           path: |
@@ -122,7 +125,7 @@ jobs:
           test "$(jq -r .conclusion <<< "$run")" = success
       - uses: actions/download-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-Base
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Patches
           path: out/port-apk/baseline
           run-id: ${{ env.BASE_RUN }}
           github-token: ${{ github.token }}
@@ -135,7 +138,7 @@ jobs:
           llvm="$TLOU_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           saf="$PWD/ports/android-fex/saf"
           baseline="$PWD/out/port-apk/baseline"
-          base_apk="$baseline/Bachata-Plus-TLOU-Port-FEX-SAF-Base.apk"
+          base_apk="$baseline/Bachata-Plus-TLOU-Port-FEX-SAF-Patches.apk"
           (cd "$baseline" && sha256sum -c SHA256SUMS)
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$base_apk" > "$baseline/signer.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: d04ef2a865f8ed5ab8f98321be93ed2881eaa64f844fbaf480e18a8336620a72' "$baseline/signer.txt"
@@ -144,6 +147,22 @@ jobs:
             unzip -p "$stage/assets/port-fex/tlou-tools.zip" "source/$source" | cmp - "out/tlou/$source"
           done
           python3 "$saf/stage_saf.py" prepare out/tlou "$stage"
+          patch_sources="$PWD/ports/android-fex/patches"
+          donor="$PWD/out/bachata-control"
+          engine="$work/patch-build"
+          python3 "$patch_sources/stage.py" "$donor" "$PWD/out/tlou" "$engine" "$stage/assets/port-fex/tlou-tools.zip"
+          includes=(-I"$engine/src" -I"$engine" -I"$donor/src" -I"$patch_sources"
+                    -I"$donor/externals/json/single_include" -I"$donor/externals/pugixml/src")
+          patch_cpp=("$engine"/src/common/*.cpp "$patch_sources/port_patches.cpp"
+                     "$donor/externals/pugixml/src/pugixml.cpp")
+          host_java="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          c++ -std=c++23 -O2 -fPIC -shared "${includes[@]}" -I"$host_java/include" \
+            -I"$host_java/include/linux" "${patch_cpp[@]}" -o "$engine/libpatch-test.so"
+          python3 "$patch_sources/test_native.py" "$engine/libpatch-test.so" "$base_apk"
+          "$llvm/aarch64-linux-android30-clang++" -std=c++23 -O2 -fPIC -shared "${includes[@]}" \
+            "${patch_cpp[@]}" -Wl,-soname,libbachata_patch_domain.so -Wl,--no-undefined \
+            -lc++_shared -o "$work/lib/libbachata_patch_domain.so"
+          cp "$work/lib/libbachata_patch_domain.so" "$stage/lib/arm64-v8a/"
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -shared -fPIC -pthread -I"$work/saf-build" \
             "$saf/tlou_saf.cpp" "$work"/saf-build/*.cpp -o "$work/libassets-test.so"
           python3 "$saf/test_layers.py" "$work/libassets-test.so"
@@ -166,6 +185,7 @@ jobs:
           )
           "$llvm/llvm-readelf" -d "$work/bin/gow3-probe" > "$work/runtime-needed.txt"
           grep -F 'Shared library: [libbachata_port_saf.so]' "$work/runtime-needed.txt"
+          grep -F 'Shared library: [libbachata_patch_domain.so]' "$work/runtime-needed.txt"
           python3 ports/android-fex/stage_frontend.py compile --port out/tlou \
             --android-jar "$ANDROID_HOME/platforms/android-35/android.jar" \
             --d8 "$ANDROID_HOME/build-tools/36.0.0/d8" --out "$stage/dex"
@@ -197,7 +217,7 @@ jobs:
           test "$cert_sha" = "$expected"
           openssl pkcs8 -topk8 -nocrypt -in "$keys/original.pem" -outform DER -out "$keys/key.pk8"
           "$bt/zipalign" -f -P 16 4 unsigned.apk aligned.apk
-          name=Bachata-Plus-TLOU-Port-FEX-SAF-Patches.apk
+          name=Bachata-Plus-TLOU-Port-FEX-SAF-Stall.apk
           "$bt/apksigner" sign --key "$keys/key.pk8" --cert "$keys/cert.pem" --out "$name" aligned.apk
           "$bt/apksigner" verify --verbose --print-certs "$name" | tee apksigner-verification.txt
           digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner-verification.txt)"
@@ -205,9 +225,9 @@ jobs:
           sha256sum "$name" > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Bachata-Plus-TLOU-Port-FEX-SAF-Patches
+          name: Bachata-Plus-TLOU-Port-FEX-SAF-Stall
           path: |
-            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Patches.apk
+            out/port-apk/Bachata-Plus-TLOU-Port-FEX-SAF-Stall.apk
             out/port-apk/SHA256SUMS
             out/port-apk/apksigner-verification.txt
           if-no-files-found: error

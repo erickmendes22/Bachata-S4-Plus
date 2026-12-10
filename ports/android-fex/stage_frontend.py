@@ -48,14 +48,18 @@ ABI_STUBS = {
         public abstract java.nio.file.Path getOutputPath();
         public abstract java.nio.file.Path getOverrideRoot();
         public abstract java.nio.file.Path getStorageRoot();
+        public abstract java.nio.file.Path getRuntimeRoot();
         public abstract String getSocketPath();
+        public abstract String getPatchSessionPath();
+        public abstract SafRuntimeMount getSafMount();
+    }""",
+    "SafRuntimeMount": """public abstract class SafRuntimeMount {
+        public abstract String getSocketName();
+        public abstract String getToken();
     }""",
 }
 
 CONTENT_ABI_STUBS = {
-    "feature/session/SessionViewModel": """public class SessionViewModel {
-        public native void launchWithPortOptions(String title);
-    }""",
     "data/AndroidGameDocumentTree": """public class AndroidGameDocumentTree {
         public AndroidGameDocumentTree(android.content.ContentResolver resolver, String source) {}
         public native java.io.InputStream open(String path) throws java.io.IOException;

@@ -23,7 +23,6 @@ public final class TlouFrontend {
 
     public static void attach(Activity activity) {
         host = new WeakReference<>(activity);
-        TlouLaunchOptions.initialize(activity);
     }
 
     static boolean supports(String title) { return title != null && TITLES.contains(title); }

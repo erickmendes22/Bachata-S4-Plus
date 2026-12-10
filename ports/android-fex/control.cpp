@@ -8,6 +8,8 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include "platform/bachata/runtime_client.h"
 
 namespace {
@@ -60,6 +62,9 @@ Java_ro_cobrabm_fexdroid_TlouPortSession_connectControl(
     if (env->ExceptionCheck() || path.empty() || input.empty()) return 0;
     auto connection = RuntimeClient::Connect(path);
     if (!connection) return 0;
+    const timeval timeout{0, 250000};
+    if (setsockopt(connection->NativeHandleForTest(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
+        return 0;
     auto control = std::make_unique<RuntimeClient>(std::move(*connection));
     if (!control->SendHello() || !control->SendStarting() ||
         !control->StartInputReader([input](const ControllerSnapshot& snapshot) {
