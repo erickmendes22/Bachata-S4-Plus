@@ -175,6 +175,7 @@ struct Liverpool {
     static constexpr unsigned GfxQueueId=0;
     std::atomic<unsigned> num_commands{0},num_submits{0};
     std::atomic<bool> submit_done{false};
+    std::atomic<bool> work_retired{true};
     u32 curr_qid=0,gpu_tid=0;
     std::atomic<u32> num_mapped_queues{1u};
     std::thread::id gpu_id{};
