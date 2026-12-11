@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   bionic-source-preflight:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') || contains(github.event.head_commit.message, '[check-native]') }}
     name: Fast Bionic/FEX source and ABI audit (no APK)
     runs-on: ubuntu-24.04
     # The full regression set includes presentation/alias mutation builds.
@@ -194,7 +194,7 @@ jobs:
     # Do not spend ~20 minutes compiling for each speculative source change.
     # Full core and P36 APK build only on explicit workflow_dispatch or
     # an intentional commit message carrying [build-apk].
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') || contains(github.event.head_commit.message, '[check-native]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -505,6 +505,7 @@ jobs:
 
   assemble-bionic-apk:
     needs: [bionic-source-preflight, full-ps4-bionic]
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') }}
     name: Assemble and sign Bachata S4+ 0.2.7 actual source 0.18.1 Bionic APK
     runs-on: ubuntu-24.04
     timeout-minutes: 180

@@ -9,7 +9,7 @@ from test_pending_poll import function
 def verify(src: Path) -> None:
     mount = (src / "core/file_sys/fs.cpp").read_text()
     opened = function(mount, "std::unique_ptr<IFile> MntPoints::Open(std::string_view guest_path,\n")
-    assert opened.index("OpenSafGuestFile") < opened.index("DriveclubArchive::ReadPack")
+    assert opened.index("OpenSafGuestFile") < opened.index("OpenDriveclubPack")
     assert "!writable && UsesDriveclubArchive" in opened
     rwlock = (src / "core/libraries/kernel/threads/rwlock.cpp").read_text()
     assert "driveclub_locks.Unlock(rwlock)" in function(rwlock, "int PS4_SYSV_ABI posix_pthread_rwlock_unlock(")
@@ -30,7 +30,7 @@ def verify(src: Path) -> None:
         stub.write_text(IFILE)
         binary = directory / "port-regressions"
         subprocess.run(["c++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-pthread",
-                        "-I", path, "-I", str(src), "-x", "c++", "-", "-o", str(binary)],
+                        "-I", path, "-I", str(src), "-x", "c++", "-", "-o", str(binary), "-lcrypto"],
                        input=PROGRAM.replace("@RETIREMENT@", retirement).replace("@UNLOCK@", unlock),
                        text=True, check=True)
         subprocess.run([str(binary)], check=True, timeout=10)
@@ -75,17 +75,46 @@ void Put(std::vector<u8>& bytes, size_t at, u64 value, size_t length = 4) {
 }
 
 void TestArchive() {
-    std::vector<u8> index(0x45 + 32), volume(56 + 16 + 8);
+    const std::vector<u8> expected{'A', 'A', 'A', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q',
+                                    'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 0, 0, 0};
+    const std::array<u8, 16> checksum{0xf0, 0xf0, 0x8f, 0x9b, 0x28, 0x92, 0xc4, 0x80, 0x7c, 0x51, 0x87, 0x8b, 0x7a, 0x2f, 0x3c, 0x5a};
+    const std::array<std::string_view, 4> names{
+        "fonts.rpk", "post.rpk", "global.rpk", "UI/NESTED.rpk"
+    };
+    std::vector<std::pair<u32, std::string_view>> entries;
+    for (const auto name : names) entries.emplace_back(PackNameHash(name, 173, 193), name);
+    std::ranges::sort(entries);
+    // Include two encoded dictionary tokens in the name stream. The dictionary may
+    // cross an entry terminator rather than starting a new byte-aligned record.
+    constexpr size_t dictionary_end = 0x3d + 2 * 128;
+    std::vector<u8> index(dictionary_end + 4);
     std::memcpy(index.data(), "DATX", 4);
+    Put(index, 4, 4300);
     Put(index, 8, 100000000000000000, 8);
     Put(index, 0x18, 173);
     Put(index, 0x1c, 193);
     Put(index, 0x24, 16);
-    Put(index, 0x38, 1);
-    Put(index, 0x41, 0x12345678);
-    Put(index, 0x45, (13 << 8) | 12, 8);
-    Put(index, 0x4d, 22);
-    Put(index, 0x51, PackNameHash("GLOBAL.RPK", 173, 193));
+    Put(index, 0x38, entries.size());
+    index[0x3c] = 128;
+    index[0x3d] = 'r';
+    index[0x3d + 128] = 'p';
+    for (const auto& [hash, name] : entries) {
+        index.insert(index.end(), name.begin(), name.end() - 3);
+        index.insert(index.end(), {128, 'k', 0});
+    }
+    Put(index, dictionary_end, index.size() - dictionary_end - 4);
+    const auto marker = index.size();
+    index.resize(marker + 4 + 32 * entries.size());
+    Put(index, marker, 0x12345678);
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto row = marker + 4 + 32 * i;
+        Put(index, row, (13 << 8) | 12, 8);
+        Put(index, row + 8, expected.size());
+        Put(index, row + 12, entries[i].first);
+        std::ranges::copy(checksum, index.begin() + row + 16);
+    }
+
+    std::vector<u8> volume(52 + 16 + 8);
     std::memcpy(volume.data(), "DATF", 4);
     Put(volume, 0x18, 3);
     Put(volume, 0x1c, 16);
@@ -93,30 +122,43 @@ void TestArchive() {
     Put(volume, 0x24, 16);
     Put(volume, 0x28, 8);
     std::memcpy(volume.data() + 0x30, "DATA", 4);
-    volume.resize(52 + 16 + 8);
     std::fill_n(volume.begin() + 52, 16, 'A');
     Put(volume, 68, 16);
     volume[72] = 0x1b; volume[73] = 'Q'; volume[74] = 1; volume[75] = 0;
-    auto open = [&](std::string_view name) -> std::unique_ptr<Core::FileSys::IFile> {
-        if (name == "game.ndx") return std::make_unique<Entry>(std::make_shared<const std::vector<u8>>(index));
-        if (name == "game012.dat") return std::make_unique<Entry>(std::make_shared<const std::vector<u8>>(volume));
-        return {};
+
+    const auto load = [&] {
+        Entry file(std::make_shared<const std::vector<u8>>(index));
+        return DatxIndex::Read(file);
     };
-    std::vector<u8> expected(3, 'A');
-    expected.insert(expected.end(), 16, 'Q');
-    expected.resize(22);
-    assert(ReadPack("global.rpk", open) == expected);
-    assert(!ReadPack("post.rpk", open));
+    const auto extract = [&](const DatxIndex& parsed, std::string_view name) {
+        auto* entry = parsed.Find(name);
+        assert(entry && entry->volume == 12 && entry->offset == 13);
+        Entry pack(std::make_shared<const std::vector<u8>>(volume));
+        return ReadPack(pack, parsed.ChunkSize(), *entry);
+    };
+    auto parsed = load();
+    assert(parsed && !parsed->Find("missing.rpk"));
+    assert(extract(*parsed, "FONTS.RPK") == expected);
+    assert(extract(*parsed, "ui\\nested.rpk") == expected);
     Put(index, 8, 134000000000000000, 8);
-    Put(index, 0x45, (13 << 16) | 12, 8);
-    Put(index, 0x51, PackNameHash("POST.RPK", 173, 193));
-    assert(ReadPack("post.rpk", open) == expected);
-    const auto corrupt = volume[74];
+    for (size_t i = 0; i < entries.size(); ++i)
+        Put(index, marker + 4 + 32 * i, (13 << 16) | 12, 8);
+    parsed = load();
+    assert(parsed && extract(*parsed, "post.rpk") == expected);
+    volume[73] = 'Z'; // Valid LZ4 whose result fails the Port's MD5 check.
+    assert(!extract(*parsed, "post.rpk"));
+    volume[73] = 'Q';
     volume[74] = 0;
-    assert(!ReadPack("post.rpk", open));
-    volume[74] = corrupt;
+    assert(!extract(*parsed, "post.rpk"));
+    volume[74] = 1;
     volume.pop_back();
-    assert(!ReadPack("post.rpk", open));
+    assert(!extract(*parsed, "post.rpk"));
+
+    Put(index, marker + 4 + 32 + 12, entries[0].first);
+    parsed = load();
+    assert(parsed && !parsed->Find(entries[0].second));
+    index[0x3d] = 128; // Cyclic dictionary pairs must terminate.
+    assert(!load());
 }
 
 void TestRwlocks() {

@@ -166,4 +166,6 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_elden_vrs(root)
     apply_retail_shader_cache(root)
     apply_retail_gpu_scheduling(root)
+    from port_retail_descriptors import apply as apply_retail_descriptors
+    apply_retail_descriptors(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")

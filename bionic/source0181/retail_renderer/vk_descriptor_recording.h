@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+// Shared record format from Elden Ring Android 8c963198 (Daedalus).
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <span>
+#include <type_traits>
+
+#include "common/assert.h"
+#include "video_core/renderer_vulkan/vk_common.h"
+
+namespace Vulkan::DescriptorRecording {
+
+inline constexpr size_t Alignment = std::max({alignof(vk::WriteDescriptorSet),
+    alignof(vk::DescriptorBufferInfo), alignof(vk::DescriptorImageInfo), alignof(vk::BufferView)});
+static_assert(Alignment <= alignof(std::max_align_t)); // RecordChunk's overflow allocation
+static_assert(std::is_trivially_copyable_v<vk::WriteDescriptorSet>);
+
+enum class Error { None, NextChain, SizeOverflow };
+struct Layout {
+    size_t bytes = 0;
+    size_t payloads = 0; // nonempty pointer arrays, not descriptor elements
+    Error error = Error::None;
+
+    bool Add(size_t count, size_t element_size, size_t alignment) {
+        if (!count) return true;
+        const size_t padding = (alignment - bytes % alignment) % alignment;
+        const size_t max = std::numeric_limits<size_t>::max();
+        if (padding > max - bytes || count > (max - bytes - padding) / element_size) {
+            error = Error::SizeOverflow;
+            return false;
+        }
+        bytes += padding + count * element_size;
+        return true;
+    }
+};
+
+inline Layout Measure(std::span<const vk::WriteDescriptorSet> writes) {
+    Layout layout;
+    if (!layout.Add(writes.size(), sizeof(writes[0]), alignof(vk::WriteDescriptorSet))) return layout;
+    for (const auto& write : writes) {
+        // Extension payloads have their own lifetime rules. Keep the existing
+        // recording path for them; current guest pipeline writes have no pNext.
+        if (write.pNext) layout.error = Error::NextChain;
+        const auto add = [&](const auto* pointer) {
+            using T = std::remove_cv_t<std::remove_pointer_t<decltype(pointer)>>;
+            if (!pointer || !write.descriptorCount) return true;
+            ++layout.payloads;
+            return layout.Add(write.descriptorCount, sizeof(T), alignof(T));
+        };
+        if (!add(write.pBufferInfo) || !add(write.pImageInfo) || !add(write.pTexelBufferView)) return layout;
+    }
+    return layout;
+}
+
+struct Packed {
+    std::span<const vk::WriteDescriptorSet> writes;
+    Layout layout;
+};
+
+// One allocation owns both the writes and every nonempty ordinary pointee.
+// The caller must enqueue the consuming command in that same RecordChunk.
+// Empty arrays retain their pointer value, matching RecordData(empty).
+template <class Allocate>
+Packed Pack(std::span<const vk::WriteDescriptorSet> source, Allocate&& allocate) {
+    // Rasterizer bindings generally reference one buffer or image. Both payloads
+    // have the same layout size on ARM64, so one checked stride covers the packet.
+    using Buffer = vk::DescriptorBufferInfo;
+    using Image = vk::DescriptorImageInfo;
+    constexpr size_t stride = sizeof(vk::WriteDescriptorSet) + sizeof(Buffer);
+    if constexpr (sizeof(Buffer) == sizeof(Image) && alignof(Buffer) == alignof(Image) &&
+                  sizeof(vk::WriteDescriptorSet) % alignof(Buffer) == 0) {
+        if (!source.empty() && source.size() <= std::numeric_limits<size_t>::max() / stride &&
+            std::all_of(source.begin(), source.end(), [](const auto& w) {
+                return w.descriptorCount == 1 && !w.pNext && !w.pTexelBufferView &&
+                       (bool(w.pBufferInfo) != bool(w.pImageInfo));
+            })) {
+            const Layout layout{source.size() * stride, source.size()};
+            auto* storage = static_cast<std::byte*>(allocate(layout.bytes, Alignment));
+            ASSERT(storage);
+            auto* writes = reinterpret_cast<vk::WriteDescriptorSet*>(storage);
+            std::memcpy(writes, source.data(), source.size_bytes());
+            auto* payload = storage + source.size_bytes();
+            for (auto& w : std::span{writes, source.size()}) {
+                if (w.pBufferInfo) {
+                    std::memcpy(payload, w.pBufferInfo, sizeof(Buffer));
+                    w.pBufferInfo = reinterpret_cast<const Buffer*>(payload);
+                } else {
+                    std::memcpy(payload, w.pImageInfo, sizeof(Image));
+                    w.pImageInfo = reinterpret_cast<const Image*>(payload);
+                }
+                payload += sizeof(Buffer);
+            }
+            return {{writes, source.size()}, layout};
+        }
+    }
+    Packed result{{}, Measure(source)};
+    if (result.layout.error != Error::None || source.empty()) return result;
+    auto* storage = static_cast<std::byte*>(allocate(result.layout.bytes, Alignment));
+    ASSERT(storage);
+    auto* writes = reinterpret_cast<vk::WriteDescriptorSet*>(storage);
+    std::memcpy(writes, source.data(), source.size_bytes());
+    size_t offset = source.size_bytes();
+    const auto copy = [&](const auto* pointer, size_t count) {
+        using T = std::remove_cv_t<std::remove_pointer_t<decltype(pointer)>>;
+        if (!pointer || !count) return pointer;
+        offset += (alignof(T) - offset % alignof(T)) % alignof(T);
+        auto* output = reinterpret_cast<T*>(storage + offset);
+        const size_t bytes = count * sizeof(T); // checked by Measure before allocation
+        std::memcpy(output, pointer, bytes);
+        offset += bytes;
+        return static_cast<const T*>(output);
+    };
+    for (size_t i = 0; i < source.size(); ++i) {
+        auto& write = writes[i];
+        write.pBufferInfo = copy(write.pBufferInfo, write.descriptorCount);
+        write.pImageInfo = copy(write.pImageInfo, write.descriptorCount);
+        write.pTexelBufferView = copy(write.pTexelBufferView, write.descriptorCount);
+    }
+    ASSERT(offset == result.layout.bytes);
+    result.writes = {writes, source.size()};
+    return result;
+}
+
+// Scalar layouts reuse the Vulkan descriptor types and binding numbers stored
+// by the update template. Only the current resources travel through the queue.
+inline constexpr size_t TemplateStride =
+    std::max(sizeof(vk::DescriptorBufferInfo), sizeof(vk::DescriptorImageInfo));
+
+template <class Allocate>
+const void* PackTemplate(std::span<const vk::WriteDescriptorSet> writes,
+                         std::span<const vk::DescriptorType> types, Allocate&& allocate) {
+    if (writes.empty() || writes.size() != types.size()) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < writes.size(); ++i) {
+        const auto& write = writes[i];
+        if (write.pNext || write.dstBinding != i || write.dstArrayElement ||
+            write.descriptorCount != 1 || write.descriptorType != types[i] ||
+            (types[i] == vk::DescriptorType::eStorageBuffer ? !write.pBufferInfo
+                                                          : !write.pImageInfo)) {
+            return nullptr;
+        }
+    }
+    auto* out = static_cast<std::byte*>(allocate(TemplateStride * writes.size(), Alignment));
+    for (size_t i = 0; i < writes.size(); ++i) {
+        if (types[i] == vk::DescriptorType::eStorageBuffer) {
+            std::memcpy(out + i * TemplateStride, writes[i].pBufferInfo,
+                        sizeof(vk::DescriptorBufferInfo));
+        } else {
+            std::memcpy(out + i * TemplateStride, writes[i].pImageInfo,
+                        sizeof(vk::DescriptorImageInfo));
+        }
+    }
+    return out;
+}
+
+} // namespace Vulkan::DescriptorRecording
