@@ -22,7 +22,7 @@ def apply(root: Path) -> None:
     cp = "video_core/amdgpu/liverpool.cpp"
     edit(cp, """void Liverpool::BackoffCommandWait(std::stop_token stoken) {
     if (!SotcCommandWaitEnabled()) return;""", """void Liverpool::BackoffCommandWait(std::stop_token stoken) {
-    const bool spider = BachataCompat::SpiderMan();
+    const bool spider = BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial());
     if (!SotcCommandWaitEnabled() && !spider) return;""")
     edit(cp, """    if (cp_stalled / queues <= 32) {""", """    if (spider && cp_stalled / queues > 32) {
         // CP owns the PM4 stream. New submissions wake it, and labels written
@@ -37,7 +37,8 @@ def apply(root: Path) -> None:
     }
     if (cp_stalled / queues <= 32) {""")
     edit(cp, """    if (!SotcCommandWaitEnabled()) return;
-    if (first_poll) {""", """    if (!SotcCommandWaitEnabled() && !BachataCompat::SpiderMan()) return;
+    if (first_poll) {""", """    if (!SotcCommandWaitEnabled() &&
+        !BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial())) return;
     if (first_poll) {""")
 
     # The registered mapping/result pair is a routine operation during Spider-Man

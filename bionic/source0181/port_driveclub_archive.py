@@ -35,7 +35,7 @@ def apply(root: Path) -> None:
     ):
         replace(anchor, anchor + "\n    driveclub_packs.clear();\n    ++driveclub_mount_generation;")
     replace('bool MntPoints::Exists(std::string_view guest_path) {', '''static bool UsesDriveclubArchive(std::string_view path) {
-    if (!BachataCompat::Driveclub()) return false;
+    if (!BachataCompat::IsDriveclub(Common::ElfInfo::Instance().GameSerial())) return false;
     if (!path.starts_with("/app0/") && !path.starts_with("/hostapp/")) return false;
     const auto name = path.substr(path.find('/', 1) + 1);
     return name == "global.rpk" || name == "post.rpk";
