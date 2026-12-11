@@ -54,7 +54,9 @@ struct ElfInfo {
 };
 template<class R,class... Args>using UniqueFunction=std::function<R(Args...)>;
 }
-namespace BachataCompat { inline bool Order1886() { return Common::ElfInfo::Instance().GameSerial()=="CUSA00785"; } }
+namespace BachataCompat { inline bool EldenRing(){return false;}
+inline bool SpiderMan(){return false;}
+inline bool Order1886() { return Common::ElfInfo::Instance().GameSerial()=="CUSA00785"; } }
 namespace vk {
 using ImageView=u64;
 using Image=u64;
@@ -79,13 +81,13 @@ template<class E>constexpr Flags<E> operator|(E a,Flags<E> b){b|=Flags<E>{a};ret
 template<class E>constexpr Flags<E> operator&(Flags<E> a,Flags<E>b){return Flags<E>{a.bits&b.bits};}
 template<class E>constexpr Flags<E> operator&(Flags<E> a,E b){return a&Flags<E>{b};}
 using ImageAspectFlags=Flags<ImageAspectFlagBits>;
-enum class PipelineStageFlagBits2:u64{eNone=0,eAllCommands=1,eColorAttachmentOutput=2,eEarlyFragmentTests=4,eLateFragmentTests=8};
+enum class PipelineStageFlagBits2:u64{eNone=0,eAllCommands=1,eColorAttachmentOutput=2,eEarlyFragmentTests=4,eLateFragmentTests=8,eAllGraphics=16};
 using PipelineStageFlags2=Flags<PipelineStageFlagBits2>;
-enum class AccessFlagBits2:u64{eNone=0,eTransferWrite=1,eShaderWrite=2,eMemoryWrite=4,
+enum class AccessFlagBits2:u64{eNone=0,eTransferWrite=1,eShaderWrite=2,eMemoryWrite=4,eShaderRead=64,
  eColorAttachmentWrite=8,eColorAttachmentRead=16,eDepthStencilAttachmentWrite=32,eDepthStencilAttachmentRead=64};
 using AccessFlags2=Flags<AccessFlagBits2>;
 enum class AttachmentLoadOp:u32{eLoad,eClear};
-enum class AttachmentStoreOp:u32{eStore};
+enum class AttachmentStoreOp:u32{eStore,eNone};
 struct ClearColorValue{std::array<u32,4>uint32;};
 struct ClearDepthStencilValue{float depth;u32 stencil;};
 union ClearValue{ClearColorValue color;ClearDepthStencilValue depthStencil;};

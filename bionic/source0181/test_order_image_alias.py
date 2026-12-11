@@ -71,6 +71,7 @@ struct ElfInfo {
 @SLOTID@;
 }
 namespace BachataCompat {
+inline bool EldenRing(){return false;}
 @ORDER_TITLE_POLICY@
 }
 struct GpuImage {u32 width{},height{},layers{};std::vector<u64> pixels;};
@@ -222,6 +223,8 @@ struct TextureCache {
  AmdGpu::Liverpool processor;AmdGpu::Liverpool*liverpool=&processor;
  std::atomic<u64>registry_generation{};u64 total_used_memory{},gc_tick{};
  Metadata surface_metadata;bool readback_linear_images=false;std::set<ImageId>download_images;
+ std::map<u32, ImageId> driveclub_depth_twins;
+ std::set<ImageId> elden_exposure_downloads;
  @ORDER_EXACT_MEMO@
  @ALIAS_MEMBERS@
  bool ImageAliasesEnabled()const;void PublishAliasWrite(ImageId);
@@ -229,6 +232,7 @@ struct TextureCache {
  ImageId FindImage(ImageDesc&,bool=false);void RegisterImage(ImageId);void UnregisterImage(ImageId);void DeleteImage(ImageId);
  std::tuple<ImageId,int,int>ResolveOverlap(const ImageInfo&,BindingType,ImageId,ImageId);
  ImageId ResolveDepthOverlap(const ImageInfo&,BindingType,ImageId){return {};}
+ ImageId ResolveEldenDimensionOverlap(const ImageInfo&,ImageId){std::abort();}
  ImageId ExpandImage(const ImageInfo&,ImageId){std::abort();}
  @FREE@
  Image&GetImage(ImageId id){TouchImage(slot_images[id]);return slot_images[id];}
@@ -245,6 +249,8 @@ struct TextureCache {
  template<class F>void ForEachPage(VAddr a,u64 n,F f){for(u64 p=a>>12;p<=((a+n-1)>>12);++p)f(p);}
  template<class F>void ForEachImageInRegion(VAddr a,u64 n,F f){for(auto&[id,image]:slot_images.items)if((image.flags&Registered)&&image.Overlaps(a,n))f(id,image);}
 };
+bool SameVolumeTiling(const ImageInfo&,const ImageInfo&){std::abort();}
+bool CanCopyVolumeAlias(const ImageInfo&,const ImageInfo&){std::abort();}
 bool IsVulkanFormatCompatible(vk::Format a,vk::Format b){return a==b||(a!=vk::Format::eUndefined&&b!=vk::Format::eUndefined&&a!=vk::Format::eR8Unorm&&b!=vk::Format::eR8Unorm);}
 @HELPERS@
 @METHODS@

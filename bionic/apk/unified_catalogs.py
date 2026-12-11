@@ -16,6 +16,9 @@ from catalog import merge_runtime_catalog, port_catalog
 
 ISS_IDS = ("CUSA00004", "CUSA00223", "CUSA00263")
 SPIDER_MAN_FILE = "MarvelsSpiderMan_CUSA02999_0100.xml"
+ELDEN_RING_FILE = "EldenRing.xml"
+DRIVECLUB_FILE = "Driveclub_025_a04ac4.xml"
+ELDEN_RING_SHA256 = "1c47e284f20b449ecccf46f00f2dbf8501f922d802a72aa2768a92fa036a94ae"
 
 
 def selector(patch):
@@ -30,21 +33,95 @@ def guard_spider_man_patches(xml):
     patches = root.findall("Metadata")
     if len(patches) != 7:
         raise ValueError("Expected the seven verified Spider-Man R26 patches")
-    resolutions = {"Resolution 1280x720": "1280x720", "Resolution 1600x900": "1600x900"}
-    for patch in patches:
+    source = Path(__file__).with_name("spider-man-daedalus-0100.json")
+    recipes = json.loads(source.read_text())
+    port_names = {
+        "720": "Resolution 1280x720",
+        "900": "Resolution 1600x900",
+        "shadows": "Disable Sun Shadows",
+        "ssao": "Disable SSAO",
+        "traffic": "Vehicle Density 50%",
+        "pedestrians": "Pedestrian Generation 50%",
+        "fps60": "60 FPS",
+    }
+    by_name = {patch.get("Name"): patch for patch in patches}
+    if set(by_name) != set(port_names.values()) or len(recipes["patches"]) != len(port_names):
+        raise ValueError("Spider-Man Daedalus profile does not match Bachata patch identities")
+    for recipe in recipes["patches"]:
+        patch = by_name[port_names[recipe["id"]]]
         if patch.get("AppElf") != "eboot.bin" or patch.get("AppVer") != "01.00":
-            raise ValueError("Spider-Man R26 patch executable changed")
-        lines = patch.findall("PatchList/Line")
-        if not lines or any(line.get("Type") != "bytes" or not line.get("Expected") or
-                            len(line.get("Expected")) != len(line.get("Value", "")) for line in lines):
-            raise ValueError("Spider-Man R26 patch lost its original-byte validation")
+            raise ValueError("Spider-Man patch executable changed")
         patch.set("RequireAllExpected", "true")
         patch.set("StrictAppVersion", "true")
-        resolution = resolutions.get(patch.get("Name"))
-        if resolution:
-            patch.set("GuestResolution", resolution)
+        if recipe.get("note"):
+            patch.set("Note", recipe["note"])
+        if recipe["id"] in {"720", "900"}:
+            patch.set("GuestResolution", "1280x720" if recipe["id"] == "720" else "1600x900")
+            patch.set("isEnabled", "true" if recipe["id"] == "720" else "false")
+        lines = patch.find("PatchList")
+        lines.clear()
+        for window in recipe["writes"]:
+            start = int(window["address"], 16)
+            size = window["length"]
+            digest = window["sha256"]
+            if size <= 0 or size > 4096 or len(bytes.fromhex(digest)) != 32:
+                raise ValueError("Invalid Spider-Man expected region")
+            for edit in window["edits"] or [{"offset": 0, "bytes": ""}]:
+                offset = edit["offset"]
+                value = edit["bytes"]
+                if offset < 0 or offset + len(bytes.fromhex(value)) > size:
+                    raise ValueError("Spider-Man edit exceeds the verified original region")
+                ET.SubElement(lines, "Line", Type="bytes", Address=hex(start + offset), Value=value,
+                              ExpectedRegionAddress=hex(start), ExpectedRegionSize=hex(size),
+                              ExpectedRegionSha256=digest)
     ET.indent(root, space="    ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def elden_ring_patches(xml):
+    """Use the Port's 576p, 648p, 720p and 60 FPS recipes through Bachata XML."""
+    root = ET.fromstring(xml)
+    base = root.find("TitleID")
+    if {node.text for node in base.findall("ID")} != {"CUSA18723", "CUSA28863", "CUSA28527"}:
+        raise ValueError("Elden Ring patch identities changed")
+    ET.SubElement(base, "ID").text = "CUSA18581"
+    by_name = {patch.get("Name"): patch for patch in root.findall("Metadata")}
+    original = by_name["Resolution Patch (1280x720)"]
+    for width, height in [(1280, 720), (1152, 648), (1024, 576)]:
+        patch = original if width == 1280 else deepcopy(original)
+        patch.set("Name", f"Resolution Patch ({width}x{height})")
+        patch.set("Note", f"Sets the internal resolution to {width}×{height}.")
+        patch.set("GuestResolution", f"{width}x{height}")
+        patch.set("isEnabled", "true" if width == 1280 else "false")
+        lines = patch.find("PatchList")
+        lines.clear()
+        for address, value in [("0x04258d4c", width.to_bytes(4, "little").hex()),
+                               ("0x04258d50", height.to_bytes(4, "little").hex()),
+                               ("0x02014667", "eb14")]:
+            ET.SubElement(lines, "Line", Type="bytes", Address=address, Value=value)
+        if patch is not original:
+            root.append(patch)
+    for patch in root.findall("Metadata"):
+        patch.set("RequireAllExpected", "true")
+        patch.set("StrictAppVersion", "true")
+        patch.set("ExecutableSha256", ELDEN_RING_SHA256)
+    ET.indent(root, space="    ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def driveclub_patches():
+    source = Path(__file__).with_name("driveclub-daedalus-0128.xml")
+    root = ET.parse(source).getroot()
+    for patch in root.findall("Metadata"):
+        if patch.get("AppVer") != "01.28" or patch.get("AppElf") != "eboot.bin":
+            raise ValueError("DRIVECLUB Port patch version changed")
+        if patch.get("Always") == "true":
+            root.remove(patch)
+            continue
+        patch.set("StrictAppVersion", "true")
+    ET.indent(root, space="    ")
+    return (ET.tostring(root, encoding="utf-8", xml_declaration=True),
+            [node.text for node in root.findall("TitleID/ID")])
 
 
 def update_catalogs(apk, tlou_source: Path, iss_catalog: Path):
@@ -61,6 +138,13 @@ def update_catalogs(apk, tlou_source: Path, iss_catalog: Path):
             updates[spider_man] = guard_spider_man_patches(runtime.read(spider_man))
             index_path = directory + "files.json"
             index = json.loads(updates[index_path])
+            driveclub, driveclub_titles = driveclub_patches()
+            updates[directory + DRIVECLUB_FILE] = driveclub
+            index[DRIVECLUB_FILE] = driveclub_titles
+            elden_ring = directory + ELDEN_RING_FILE
+            updates[elden_ring] = elden_ring_patches(runtime.read(elden_ring))
+            if "CUSA18581" not in index[ELDEN_RING_FILE]:
+                index[ELDEN_RING_FILE].append("CUSA18581")
             file = "InfamousSecondSon.xml"
             root = ET.fromstring(runtime.read(directory + file))
             titles = root.find("TitleID")

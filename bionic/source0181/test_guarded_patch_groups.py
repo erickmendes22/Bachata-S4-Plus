@@ -80,6 +80,7 @@ prefix = r'''
 #include "common/bachata_title_ids.h"
 #include "core/loader/tlou_boot_groups.h"
 #include "common/memory_patcher.h"
+#include "common/sha256.h"
 #include "common/guarded_patch_group.h"
 using u8=std::uint8_t; using u16=std::uint16_t; using u32=std::uint32_t;
 using u64=std::uint64_t; using s32=std::int32_t;
@@ -103,6 +104,7 @@ struct MemoryManager {
 namespace MemoryPatcher {
 uintptr_t g_eboot_address{};
 uint64_t g_eboot_image_size{};
+std::string g_eboot_digest;
 std::string g_game_serial;
 std::string version="01.02";
 std::string CurrentAppVersion(){return version;}
@@ -228,6 +230,7 @@ with tempfile.TemporaryDirectory(prefix='bachata-patch-groups-') as tmp:
     (common / 'memory_patcher.h').write_text(header)
     (common / 'patch_session.h').write_text(
         '#pragma once\nnamespace PatchSession { struct Config; enum class RejectReason { None }; }\n')
+    (common / 'sha256.h').write_bytes((source / 'src/common/sha256.h').read_bytes())
     (common / 'guarded_patch_group.h').write_bytes((source / 'src/common/guarded_patch_group.h').read_bytes())
     (common / 'bachata_title_ids.h').write_bytes((source / 'src/common/bachata_title_ids.h').read_bytes())
     loader = root / 'core/loader'

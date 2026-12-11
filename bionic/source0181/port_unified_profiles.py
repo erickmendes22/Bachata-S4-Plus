@@ -124,4 +124,30 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_additional_titles(root)
     from port_retail_title_parity import apply as apply_retail_title_parity
     apply_retail_title_parity(root)
+    from port_driveclub_rendering import apply as apply_driveclub_rendering
+    apply_driveclub_rendering(root)
+    from port_daedalus_shader_interfaces import apply as apply_daedalus_shader_interfaces
+    from port_daedalus_pm4 import apply as apply_daedalus_pm4
+    from port_elden_effects import apply as apply_elden_effects
+    from port_spiderman_shader import apply as apply_spiderman_shader
+    from port_daedalus_readbacks import apply as apply_daedalus_readbacks
+    from port_daedalus_patch_verification import apply as apply_daedalus_patch_verification
+    apply_daedalus_shader_interfaces(root)
+    apply_daedalus_pm4(root)
+    apply_elden_effects(root)
+    apply_spiderman_shader(root)
+    apply_daedalus_readbacks(root)
+    apply_daedalus_patch_verification(root)
+    from port_elden_images import apply as apply_elden_images
+    from port_driveclub_engine_patches import apply as apply_driveclub_engine_patches
+    apply_elden_images(root)
+    from port_elden_exposure import apply as apply_elden_exposure
+    apply_elden_exposure(root)
+    from port_elden_scatter import apply as apply_elden_scatter
+    apply_elden_scatter(root)
+    from port_daedalus_depth_pass import apply as apply_daedalus_depth_pass
+    apply_daedalus_depth_pass(root)
+    from port_driveclub_cube import apply as apply_driveclub_cube
+    apply_driveclub_cube(root)
+    apply_driveclub_engine_patches(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")

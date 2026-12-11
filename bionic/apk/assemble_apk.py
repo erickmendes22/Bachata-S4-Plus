@@ -21,6 +21,7 @@ from compact_runtime import (
 )
 from order102_patch_catalog import catalogue_identity
 from unified_catalogs import update_catalogs
+from port_driver_assets import packaged_drivers
 from patch_fex_backend import RESOLVER
 
 EXPECTED_BASE_SHA256 = "35c6fad39430e54aba561877953323e03b322a589a44442931317450e0b952d8"
@@ -90,6 +91,7 @@ def main() -> None:
                         help="Selection migration helper, including all inner classes")
     parser.add_argument("--tlou-source", type=Path, required=True)
     parser.add_argument("--iss-catalog", type=Path, required=True)
+    parser.add_argument("--port-driver-assets", type=Path, required=True)
     args = parser.parse_args()
     if args.package_revision != args.revision or not re.fullmatch(r"[0-9a-f]{40}", args.revision):
         die("The unified APK requires a core compiled from this same build revision")
@@ -144,6 +146,8 @@ def main() -> None:
     # Preserve the 0.2.7 frontend; replace the two reviewed integration DEX,
     # add the isolated selection helper, and install the verified catalogue.
     changed = {NATIVE_DIR + name: file.read_bytes() for name, file in staged.items()}
+    port_drivers = dict(packaged_drivers(args.port_driver_assets))
+    changed.update(port_drivers)
     patched_dex_files = {
         "classes4.dex": args.patched_classes4,
         "classes8.dex": args.patched_classes8,
@@ -210,7 +214,15 @@ def main() -> None:
                 "legacyFallback": False,
                 "coreCount": 1,
                 "titleProfiles": ["The Order: 1886", "Shadow of the Colossus",
-                                  "inFAMOUS Second Son", "The Last of Us Remastered"],
+                                  "inFAMOUS Second Son", "The Last of Us Remastered",
+                                  "DRIVECLUB", "Marvel's Spider-Man", "Elden Ring"],
+                "portSources": {
+                    "DRIVECLUB": "4999d2611e9c12c94fc45161e8dcb0d80197026b",
+                    "Elden Ring": "fdf7ffe27868fe213a95d2e1e525cc19979589dc",
+                    "Marvel's Spider-Man": "b9da0f8d70de62676f33d3a26863c26f9b75e374",
+                },
+                "portDrivers": {name: sha256(data) for name, data in port_drivers.items()
+                                if name.endswith(".zip")},
                 "bundledPatchCatalog": {
                     "version": "unified-port-catalogues-v1",
                     "files": {name: catalogue_identity(data)
@@ -235,6 +247,9 @@ def main() -> None:
     with zipfile.ZipFile(args.base) as original, zipfile.ZipFile(args.output) as result:
         if result.testzip() is not None:
             die("Corrupted APK zip entry")
+        for name, data in port_drivers.items():
+            if result.read(name) != data:
+                die(f"Port driver did not survive assembly: {name}")
         names = result.namelist()
         if len(names) != len(set(names)):
             die("Duplicate ZIP entries")

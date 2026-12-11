@@ -130,6 +130,8 @@ jobs:
           python3 bionic/source0181/test_sotc_fence_publication.py --source generic-upstream
           python3 bionic/source0181/test_additional_title_compat.py --source generic-upstream
           python3 bionic/source0181/test_retail_title_parity.py --source generic-upstream
+          python3 bionic/source0181/test_driveclub_lighting.py --source generic-upstream
+          python3 bionic/source0181/test_daedalus_contracts.py --source generic-upstream
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I generic-upstream/src bionic/source0181/test_sotc_load_flush.cpp -o /tmp/test-sotc-load-flush
           /tmp/test-sotc-load-flush
           python3 bionic/source0181/test_donor_appcontent.py --source generic-upstream
@@ -588,6 +590,7 @@ jobs:
           python3 bionic/apk/patch_frontend.py out/apk/decoded
           python3 bionic/apk/patch_fex_backend.py out/apk/decoded --native-only
           python3 bionic/apk/patch_order_catalog_frontend.py out/apk/decoded
+          python3 bionic/apk/port_driver_assets.py out/apk/decoded
           java -Xmx5G -jar out/apk/apktool-2.12.1.jar b out/apk/decoded \
             -o out/apk/recompiled-smali.apk > out/apk/apktool-rebuild.log 2>&1 || { cat out/apk/apktool-rebuild.log; exit 1; }
           unzip -p out/apk/recompiled-smali.apk classes2.dex > out/apk/classes2-fex-launch.dex
@@ -669,6 +672,7 @@ jobs:
             --catalogue-helper-dex out/apk/order-catalog-dex/classes.dex \
             --tlou-source out/tlou \
             --iss-catalog out/iss/port/patches/InfamousSecondSon.xml \
+            --port-driver-assets out/apk/decoded/assets/drivers \
             --revision "$(cat out/bionic/stage/BIONIC_SOURCE_REVISION.txt)"
           # Fail packaging (before P36 signing) if the name used by the
           # Android runtime installer still points at the previously extracted

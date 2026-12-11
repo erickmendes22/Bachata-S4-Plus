@@ -31,7 +31,7 @@ def main():
     code = (src / "video_core/renderer_vulkan/vk_platform.cpp").read_text()
     assert code.index('setenv("MESA_LOG", "file,android", 0)') < code.index('custom_loader = open_custom()')
     assert "!ambiguous" in function(hull, "void TessellationPreprocess(")
-    assert 'ShaderBinaryVersion = 345u;' in (
+    assert 'ShaderBinaryVersion = 346u;' in (
         src / "video_core/renderer_vulkan/vk_pipeline_serialization.cpp").read_text()
 
     start = memory.index("        constexpr VAddr ps4_flexible_base")

@@ -211,12 +211,24 @@ def one(text: str, old: str, new: str, label: str) -> str:
 
 
 def validate_contract(text: str, header: str) -> None:
-    if header.count(STATE_CONTRACT) != 1:
+    store_ops = (
+        "    vk::AttachmentStoreOp depth_store_op = vk::AttachmentStoreOp::eStore;\n"
+        "    vk::AttachmentStoreOp stencil_store_op = vk::AttachmentStoreOp::eStore;\n"
+    )
+    shared_store_ops = header.count(store_ops) == 1
+    normalized_header = header.replace(store_ops, "") if shared_store_ops else header
+    if normalized_header.count(STATE_CONTRACT) != 1:
         raise RuntimeError("Order pass coalescing: RenderState identity contract changed")
     begin = text.index("void Scheduler::BeginRendering(const RenderState& new_state) {")
     end = text.index("void Scheduler::EndRendering()", begin)
     rendering = text[begin:end]
-    if (rendering.count(".storeOp = vk::AttachmentStoreOp::eStore,") != 3 or
+    expected_store_count = 1 if shared_store_ops else 3
+    bad_store_ops = shared_store_ops and any(
+        rendering.count(f".storeOp = render_state.{aspect}_store_op,") != 1
+        for aspect in ("depth", "stencil")
+    )
+    if (rendering.count(".storeOp = vk::AttachmentStoreOp::eStore,") != expected_store_count or
+        bad_store_ops or
         any(field in rendering for field in (".resolveMode", ".resolveImageView", ".resolveImageLayout",
                                               ".viewMask", ".flags")) or
         rendering.count(".offset = {0, 0},") != 1 or

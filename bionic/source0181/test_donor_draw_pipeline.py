@@ -76,6 +76,8 @@ using u64=std::uint64_t;using VAddr=u64;
 constexpr int Render_Vulkan=0;
 std::atomic<u32> policy_logs{0};
 template<class...Args>void TestLog(const Args&...){++policy_logs;}
+#include "common/bachata_title_ids.h"
+#define LOG_ERROR(...) ((void)0)
 #define LOG_INFO(...) TestLog(__VA_ARGS__)
 #define LOG_WARNING(...) TestLog(__VA_ARGS__)
 namespace fmt {template<class T>int make_format_args(const T&){return 0;}}

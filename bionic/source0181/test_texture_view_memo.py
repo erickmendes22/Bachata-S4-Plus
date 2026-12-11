@@ -203,6 +203,8 @@ struct TextureCache {
     std::atomic<u64> registry_generation{0};u64 total_used_memory=0,gc_tick=1;
     bool readback_linear_images=true;
     std::set<ImageId> download_images;
+    std::map<u32, ImageId> driveclub_depth_twins;
+    std::set<ImageId> elden_exposure_downloads;
     struct {u64 writes=0;void Write(VAddr,u64){++writes;}}surface_metadata;
     std::function<void()> on_refresh;
     bool BindingMemoEnabled()const{
