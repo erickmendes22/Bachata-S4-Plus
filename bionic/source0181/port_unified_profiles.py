@@ -168,4 +168,6 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_retail_gpu_scheduling(root)
     from port_retail_descriptors import apply as apply_retail_descriptors
     apply_retail_descriptors(root)
+    from port_elden_registry import apply as apply_elden_registry
+    apply_elden_registry(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")

@@ -93,6 +93,8 @@ struct Lru {
 };
 struct Scheduler {u64 tick=1;u64 CurrentTick()const{return tick;}};
 struct TextureCache {
+    struct Registry { struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
+    Registry* elden_registry{};
     enum class BindingType {Texture,Storage,RenderTarget,DepthTarget};
     struct ImageDesc {
         Info info;ImageViewInfo view_info;BindingType type=BindingType::Texture;

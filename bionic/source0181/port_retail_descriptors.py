@@ -33,18 +33,24 @@ def apply(root: Path) -> None:
     edit("vk_pipeline_common.h", "    vk::UniqueDescriptorSetLayout desc_layout;", """    vk::UniqueDescriptorSetLayout desc_layout;
     vk::UniqueDescriptorUpdateTemplate port_push_template;
     std::vector<vk::DescriptorType> port_push_template_types;""")
+    edit("vk_pipeline_common.h", "    bool is_compute;", "    bool is_compute;\n    const bool port_descriptors;")
     edit("vk_pipeline_common.cpp", '#include "video_core/renderer_vulkan/vk_scheduler.h"',
          '#include "video_core/renderer_vulkan/vk_scheduler.h"\n'
          '#include "video_core/renderer_vulkan/vk_descriptor_recording.h"\n'
          '#include "common/bachata_compat_profile.h"')
     edit("vk_pipeline_common.cpp", "void Pipeline::BindResources(", (donor / "pipeline_descriptors.inc").read_text() +
          "\nvoid Pipeline::BindResources(")
+    edit("vk_pipeline_common.cpp", "      is_compute{is_compute_} {}",
+         """      is_compute{is_compute_}, port_descriptors{scheduler.HasRecordThread() &&
+          (BachataCompat::SpiderMan() || BachataCompat::EldenRing())} {}""")
+    edit("vk_pipeline_common.cpp", "    const auto cmdbuf = scheduler.CommandBuffer();\n", "")
     edit("vk_pipeline_common.cpp", """    cmdbuf.pushConstants(*pipeline_layout, stage_flags, 0u, sizeof(push_data), &push_data);""",
-         """    if (uses_push_descriptors && (BachataCompat::SpiderMan() || BachataCompat::EldenRing()) &&
+         """    if (uses_push_descriptors && port_descriptors &&
         scheduler.RecordPortPushDescriptors(*pipeline_layout, bind_point, stage_flags, push_data,
             set_writes, port_push_template ? *port_push_template : vk::DescriptorUpdateTemplate{},
             port_push_template_types)) return;
 
+    const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.pushConstants(*pipeline_layout, stage_flags, 0u, sizeof(push_data), &push_data);""")
 
     edit("vk_graphics_pipeline.h", "#include <boost/container/static_vector.hpp>",

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Graphics push-template construction follows the Elden Ring and Spider-Man Android renderers.
 void Pipeline::CreatePortPushTemplate(std::span<const vk::DescriptorSetLayoutBinding> bindings) {
-    if ((!BachataCompat::SpiderMan() && !BachataCompat::EldenRing()) ||
-        !scheduler.HasRecordThread() || !uses_push_descriptors || bindings.empty() ||
+    if (!port_descriptors || !uses_push_descriptors || bindings.empty() ||
         !VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateDescriptorUpdateTemplate ||
         !VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyDescriptorUpdateTemplate ||
         !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdPushDescriptorSetWithTemplateKHR) return;

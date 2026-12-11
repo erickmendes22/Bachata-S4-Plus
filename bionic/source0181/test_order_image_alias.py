@@ -212,6 +212,8 @@ struct Runtime {
 };
 struct Metadata {std::function<void()>interleave;void Write(VAddr,u64){}void Unmap(VAddr,u64){if(interleave){auto f=std::move(interleave);interleave={};f();}}};
 struct TextureCache {
+    struct Registry { struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
+    Registry* elden_registry{};
  enum class BindingType{Texture,Storage,RenderTarget,DepthTarget};
  struct ImageDesc{ImageInfo info;ImageViewInfo view_info;BindingType type=BindingType::Texture;};
  struct ViewMemo{};
@@ -229,6 +231,7 @@ struct TextureCache {
  @ALIAS_MEMBERS@
  bool ImageAliasesEnabled()const;void PublishAliasWrite(ImageId);
  void UnmapMemory(VAddr,size_t);
+ ImageId FindEldenImageLocked(ImageDesc&,bool) { assert(false); return {}; }
  ImageId FindImage(ImageDesc&,bool=false);void RegisterImage(ImageId);void UnregisterImage(ImageId);void DeleteImage(ImageId);
  std::tuple<ImageId,int,int>ResolveOverlap(const ImageInfo&,BindingType,ImageId,ImageId);
  ImageId ResolveDepthOverlap(const ImageInfo&,BindingType,ImageId){return {};}

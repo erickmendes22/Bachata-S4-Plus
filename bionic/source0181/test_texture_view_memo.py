@@ -187,6 +187,8 @@ struct Scheduler {
     void Finish(){while(!pending.empty()){auto fn=std::move(pending.front());pending.pop_front();fn();}}
 };
 struct TextureCache {
+    struct Registry { struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
+    Registry* elden_registry{};
     enum class BindingType {Texture,Storage,RenderTarget,DepthTarget};
     struct ImageDesc {
         ImageInfo info;ImageViewInfo view_info;BindingType type=BindingType::Texture;
