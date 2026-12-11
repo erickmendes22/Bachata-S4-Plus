@@ -119,6 +119,13 @@ def driveclub_patches():
             root.remove(patch)
             continue
         patch.set("StrictAppVersion", "true")
+        lines = patch.findall("PatchList/Line")
+        if lines and all(line.get("OriginalHash") for line in lines):
+            patch.set("RequireAllExpected", "true")
+            for line in lines:
+                line.set("ExpectedRegionFnv64", line.attrib.pop("OriginalHash"))
+                line.set("ExpectedRegionAddress", line.attrib["Address"])
+                line.set("ExpectedRegionSize", hex(len(bytes.fromhex(line.attrib["Value"]))))
     ET.indent(root, space="    ")
     return (ET.tostring(root, encoding="utf-8", xml_declaration=True),
             [node.text for node in root.findall("TitleID/ID")])

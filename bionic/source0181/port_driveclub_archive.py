@@ -1,4 +1,4 @@
-"""Provide the Port's archive-backed global.rpk through the existing SAF mount."""
+"""Use the DRIVECLUB DATX bootstrap packs through the existing game mount."""
 from pathlib import Path
 
 
@@ -17,9 +17,28 @@ def apply(root: Path) -> None:
     replace('#include "core/file_sys/fs.h"',
             '#include "core/file_sys/fs.h"\n#include "core/file_sys/driveclub_archive.h"\n'
             '#include "common/bachata_title_ids.h"\n#include "common/elf_info.h"')
+    header = fs / "fs.h"
+    state = "    std::vector<MntPair> m_mnt_pairs;"
+    contents = header.read_text()
+    if contents.count(state) != 1:
+        raise ValueError("DRIVECLUB mount state changed")
+    header.write_text(contents.replace(state, state + "\n" +
+        "    std::map<std::string, std::shared_ptr<const std::vector<u8>>> driveclub_packs;\n"
+        "    u64 driveclub_mount_generation{};"))
+    if '#include <map>' not in contents:
+        header.write_text(header.read_text().replace('#pragma once', '#pragma once\n#include <map>', 1))
+    for anchor in (
+        "    m_mnt_pairs.emplace_back(host_folder, guest_folder_sanitized, read_only, std::move(stack));",
+        "    m_mnt_pairs.emplace_back(backing, alias, true, stack);",
+        "    m_mnt_pairs.erase(it, m_mnt_pairs.end());",
+        "    m_mnt_pairs.clear();",
+    ):
+        replace(anchor, anchor + "\n    driveclub_packs.clear();\n    ++driveclub_mount_generation;")
     replace('bool MntPoints::Exists(std::string_view guest_path) {', '''static bool UsesDriveclubArchive(std::string_view path) {
-    return (path == "/app0/global.rpk" || path == "/hostapp/global.rpk") &&
-           BachataCompat::IsDriveclub(Common::ElfInfo::Instance().GameSerial());
+    if (!BachataCompat::Driveclub()) return false;
+    if (!path.starts_with("/app0/") && !path.starts_with("/hostapp/")) return false;
+    const auto name = path.substr(path.find('/', 1) + 1);
+    return name == "global.rpk" || name == "post.rpk";
 }
 
 bool MntPoints::Exists(std::string_view guest_path) {''')
@@ -40,13 +59,28 @@ bool MntPoints::Exists(std::string_view guest_path) {''')
     }
 #endif
     if (!writable && UsesDriveclubArchive(*corrected)) {
-        const auto prefix = corrected->substr(0, corrected->rfind('/') + 1);
-        auto bytes = DriveclubArchive::ReadGlobal([&](std::string_view name) {
+        u64 generation;
+        {
+            std::scoped_lock lock{m_mutex};
+            if (const auto it = driveclub_packs.find(*corrected); it != driveclub_packs.end()) {
+                return std::make_unique<DriveclubArchive::Entry>(it->second);
+            }
+            generation = driveclub_mount_generation;
+        }
+        const auto split = corrected->rfind('/') + 1;
+        const auto prefix = corrected->substr(0, split);
+        auto bytes = DriveclubArchive::ReadPack(std::string_view(*corrected).substr(split),
+                                               [&](std::string_view name) {
             return Open(prefix + std::string(name));
         });
         if (bytes) {
-            LOG_INFO(Common_Filesystem, "BACHATA_DRIVECLUB_DATX_GLOBAL size={}", bytes->size());
-            return std::make_unique<DriveclubArchive::Entry>(std::move(*bytes));
+            auto pack = std::make_shared<const std::vector<u8>>(std::move(*bytes));
+            std::scoped_lock lock{m_mutex};
+            if (generation != driveclub_mount_generation) return nullptr;
+            const auto [it, inserted] = driveclub_packs.try_emplace(*corrected, pack);
+            if (inserted) LOG_INFO(Common_Filesystem, "BACHATA_DRIVECLUB_DATX path={} size={}",
+                                   *corrected, pack->size());
+            return std::make_unique<DriveclubArchive::Entry>(it->second);
         }
     }
     return nullptr;
@@ -77,11 +111,12 @@ inline u64 Read64(const u8* p) {
 }
 
 // Archive hash and DATX/DATF layout from the Port's launcher/datx.cpp.
-inline u32 GlobalNameHash(u32 a, u32 b) {
+inline u32 PackNameHash(std::string_view name, u32 a, u32 b) {
     u32 result = 0;
-    for (const unsigned char c : std::string_view("GLOBAL.RPK")) {
+    for (const unsigned char c : name) {
+        const u32 upper = c >= 'a' && c <= 'z' ? c - ('a' - 'A') : c;
         a = (a * b) % 0x7ffffffeu;
-        result = (result * a + c) % 0x7fffffffu;
+        result = (result * a + upper) % 0x7fffffffu;
     }
     return result;
 }
@@ -120,7 +155,7 @@ inline bool ExpandLz4(std::span<const u8> input, std::span<u8> output) {
 }
 
 template <typename Open>
-std::optional<std::vector<u8>> ReadGlobal(Open open) {
+std::optional<std::vector<u8>> ReadPack(std::string_view name, Open open) {
     auto index = open("game.ndx");
     if (!index || index->Size() < 0x40 || index->Size() > 64 * 1024 * 1024) return {};
     std::vector<u8> ndx(index->Size());
@@ -136,7 +171,7 @@ std::optional<std::vector<u8>> ReadGlobal(Open open) {
     records += 4;
     if (entries > (ndx.size() - records) / 32) return {};
     const auto* base = ndx.data() + records;
-    const u32 hash = GlobalNameHash(Read32(ndx.data() + 0x18), Read32(ndx.data() + 0x1c));
+    const u32 hash = PackNameHash(name, Read32(ndx.data() + 0x18), Read32(ndx.data() + 0x1c));
     u32 lo = 0, hi = entries;
     while (lo < hi) {
         const auto mid = lo + (hi - lo) / 2;
@@ -198,30 +233,30 @@ std::optional<std::vector<u8>> ReadGlobal(Open open) {
 
 class Entry final : public IFile {
 public:
-    explicit Entry(std::vector<u8> bytes) : bytes(std::move(bytes)) {}
+    explicit Entry(std::shared_ptr<const std::vector<u8>> bytes) : bytes(std::move(bytes)) {}
     s64 Read(void* dst, u64 size) override {
-        size = position < bytes.size() ? std::min<u64>(size, bytes.size() - position) : 0;
+        size = position < bytes->size() ? std::min<u64>(size, bytes->size() - position) : 0;
         if (!size) return 0;
-        std::memcpy(dst, bytes.data() + position, size);
+        std::memcpy(dst, bytes->data() + position, size);
         position += size;
         return size;
     }
     s64 Write(const void*, u64) override { return -1; }
     bool Seek(s64 offset, Common::FS::SeekOrigin origin) override {
         using Common::FS::SeekOrigin;
-        const s64 base = origin == SeekOrigin::End ? bytes.size() :
+        const s64 base = origin == SeekOrigin::End ? bytes->size() :
             origin == SeekOrigin::CurrentPosition ? position : 0;
         if (offset < -base || offset > std::numeric_limits<s64>::max() - base) return false;
         position = base + offset;
         return true;
     }
     u64 Tell() const override { return position; }
-    u64 Size() const override { return bytes.size(); }
+    u64 Size() const override { return bytes->size(); }
     bool Flush() override { return true; }
     bool IsOpen() const override { return true; }
 
 private:
-    std::vector<u8> bytes;
+    std::shared_ptr<const std::vector<u8>> bytes;
     u64 position{};
 };
 

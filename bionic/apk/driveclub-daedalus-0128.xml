@@ -49,13 +49,13 @@
             <Line Type="bytes" Address="0x01951ae0" Value="4883c4405b415c415d415e415f5dc3"/>
         </PatchList>
     </Metadata>
-    <Metadata Title="Driveclub" 
+    <Metadata Title="Driveclub"
               isEnabled="true"
-              Name="60 FPS with deltatime" 
+              Name="60 FPS with deltatime"
               Note="Patch version 2.0 features deltatime. this version will break some things in the game, if that is an issue for you, use the other 60 FPS patch. A frame longer than 33 ms is counted as 33 ms so a slow frame cannot throw the camera; the rest of it is made up over the next frames (33 ms each at most), so the game clock keeps to the wall clock and race times match between players at different frame rates. A stall over 250 ms (loading) is dropped."
-              Author="illusion, u/Charlie_Muggins" 
-              PatchVer="2.0" 
-              AppVer="01.28" 
+              Author="illusion, u/Charlie_Muggins"
+              PatchVer="2.0"
+              AppVer="01.28"
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="bytes" Address="0x01184800" Value="b801000000"/>
@@ -153,7 +153,23 @@
               PatchVer="1.0" AppVer="01.28"
               AppElf="eboot.bin">
         <PatchList>
-            <Line Type="bytes" Address="0x9BDD65" Value="9090"/>
+            <Line Type="bytes" Address="0x9BDD65" Value="9090" OriginalHash="0ab1af07b70aad16"/>
+        </PatchList>
+    </Metadata>
+    <!-- Source: illusionyy/PS-Game-Patch, patches/xml/Driveclub-Orbis.xml,
+         commit 65914503123d4e643aa5aa0e8c720de8e99ef7e8. OriginalHash values
+         were checked against the supported CUSA00093 01.28 executable. -->
+    <Metadata Title="Driveclub"
+              Name="Remove Photomode Camera Limits"
+              Note="Removes photomode camera distance, collision and height limits. Optional; does not change the driving camera."
+              Author="P0stf1x"
+              PatchVer="1.0"
+              AppVer="01.28"
+              AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="bytes" Address="0x0175c8dc" Value="286b6e4e" OriginalHash="4b05757f9bffabe2"/>
+            <Line Type="bytes" Address="0x010e9098" Value="e91502000090" OriginalHash="5e4900809bfed6fa"/>
+            <Line Type="bytes" Address="0x010e8d96" Value="eb3d" OriginalHash="08cf0707b5708a5c"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Driveclub"
@@ -188,6 +204,33 @@
               AppElf="eboot.bin">
         <PatchList>
             <Line Type="bytes" Address="0x00a109f3" Value="31c090"/>
+        </PatchList>
+    </Metadata>
+    <!-- The 01.28 executable reads these fields from ViewportQuality. Each guard includes
+         the field-specific RIP-relative load and parser call. Only its Boolean result changes. -->
+    <Metadata Title="Driveclub" Name="Disable screen-space reflections" AppVer="01.28" AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="bytes" Address="0x00a10b29" Value="488d3546c6cc00e8db171d0031c090" OriginalHash="488a38a15fa97647"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Driveclub" Name="Disable heat haze" AppVer="01.28" AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="bytes" Address="0x00a10b7c" Value="488d35fdc5cc00e888171d0031c090" OriginalHash="ed412509760c8320"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Driveclub" Name="Disable the additional FXAA pass" AppVer="01.28" AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="bytes" Address="0x00a11a13" Value="488d35f9bbcc00e8f1081d0031c090" OriginalHash="2f00e51736a708b2"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Driveclub" Name="Disable lens dust" AppVer="01.28" AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="bytes" Address="0x00a10dc1" Value="488d351fc4cc00e843151d0031c090" OriginalHash="474ea26316741136"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Driveclub" Name="Disable ambient occlusion volumes" AppVer="01.28" AppElf="eboot.bin">
+        <PatchList>
+            <Line Type="bytes" Address="0x00a10e35" Value="488d35d1c3cc00e8cf141d0031c090" OriginalHash="c6960b167f455794"/>
         </PatchList>
     </Metadata>
     <Metadata Title="Driveclub"

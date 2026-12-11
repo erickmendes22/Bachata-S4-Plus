@@ -217,9 +217,9 @@ def main() -> None:
                                   "inFAMOUS Second Son", "The Last of Us Remastered",
                                   "DRIVECLUB", "Marvel's Spider-Man", "Elden Ring"],
                 "portSources": {
-                    "DRIVECLUB": "4999d2611e9c12c94fc45161e8dcb0d80197026b",
-                    "Elden Ring": "fdf7ffe27868fe213a95d2e1e525cc19979589dc",
-                    "Marvel's Spider-Man": "b9da0f8d70de62676f33d3a26863c26f9b75e374",
+                    "DRIVECLUB": "5547c1d27264ef4918f083baee17697dd7a705fe",
+                    "Elden Ring": "8c96319837efa3ba878c548bffe040c4bb22943a",
+                    "Marvel's Spider-Man": "33bf41565373546d3a6e2c4721efda0583798932",
                 },
                 "portDrivers": {name: sha256(data) for name, data in port_drivers.items()
                                 if name.endswith(".zip")},

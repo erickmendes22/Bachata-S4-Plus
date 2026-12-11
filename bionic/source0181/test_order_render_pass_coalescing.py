@@ -228,7 +228,7 @@ namespace VideoCore {
 struct Image {
     struct State {vk::PipelineStageFlags2 pl_stage=vk::PipelineStageFlagBits2::eAllCommands;
         vk::AccessFlags2 access_mask=vk::AccessFlagBits2::eNone;vk::ImageLayout layout=vk::ImageLayout::eUndefined;};
-    struct Backing {State state;std::vector<State>subresource_states;};
+    struct Backing {State state;std::vector<State>subresource_states;u64 backing_uid{};};
     Backing object;Backing*backing=&object;
     struct {SubresourceExtent resources{};struct{u32 width=2,height=2;}size;struct{bool has_stencil=true,is_depth=false;}props;}info;
     struct{bool needs_rebind{},is_bound{},force_general{};}binding;
@@ -249,6 +249,7 @@ RESOURCE_FIXTURE = r'''
 namespace Vulkan {
 struct Runtime {
     Scheduler&scheduler;
+    u64 spider_readback_uid{};
     vk::MemoryBarrier2 memory_barrier{};
     std::vector<vk::ImageMemoryBarrier2>image_barriers;
     struct{void Clear(){}}donor_barriers;

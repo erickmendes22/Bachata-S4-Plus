@@ -30,6 +30,7 @@ struct Ranges {
 };
 struct Runtime {
     Scheduler&scheduler;
+    u64 spider_readback_uid{};
     explicit Runtime(Scheduler&s):scheduler{s}{}
     bool donor_range_tracking=true,order_resource_census=true;
     OrderBarrierPending order_barrier_pending{};

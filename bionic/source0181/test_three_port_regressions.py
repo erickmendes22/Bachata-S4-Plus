@@ -9,7 +9,7 @@ from test_pending_poll import function
 def verify(src: Path) -> None:
     mount = (src / "core/file_sys/fs.cpp").read_text()
     opened = function(mount, "std::unique_ptr<IFile> MntPoints::Open(std::string_view guest_path,\n")
-    assert opened.index("OpenSafGuestFile") < opened.index("DriveclubArchive::ReadGlobal")
+    assert opened.index("OpenSafGuestFile") < opened.index("DriveclubArchive::ReadPack")
     assert "!writable && UsesDriveclubArchive" in opened
     rwlock = (src / "core/libraries/kernel/threads/rwlock.cpp").read_text()
     assert "driveclub_locks.Unlock(rwlock)" in function(rwlock, "int PS4_SYSV_ABI posix_pthread_rwlock_unlock(")
@@ -85,7 +85,7 @@ void TestArchive() {
     Put(index, 0x41, 0x12345678);
     Put(index, 0x45, (13 << 8) | 12, 8);
     Put(index, 0x4d, 22);
-    Put(index, 0x51, GlobalNameHash(173, 193));
+    Put(index, 0x51, PackNameHash("GLOBAL.RPK", 173, 193));
     std::memcpy(volume.data(), "DATF", 4);
     Put(volume, 0x18, 3);
     Put(volume, 0x1c, 16);
@@ -98,23 +98,25 @@ void TestArchive() {
     Put(volume, 68, 16);
     volume[72] = 0x1b; volume[73] = 'Q'; volume[74] = 1; volume[75] = 0;
     auto open = [&](std::string_view name) -> std::unique_ptr<Core::FileSys::IFile> {
-        if (name == "game.ndx") return std::make_unique<Entry>(index);
-        if (name == "game012.dat") return std::make_unique<Entry>(volume);
+        if (name == "game.ndx") return std::make_unique<Entry>(std::make_shared<const std::vector<u8>>(index));
+        if (name == "game012.dat") return std::make_unique<Entry>(std::make_shared<const std::vector<u8>>(volume));
         return {};
     };
     std::vector<u8> expected(3, 'A');
     expected.insert(expected.end(), 16, 'Q');
     expected.resize(22);
-    assert(ReadGlobal(open) == expected);
+    assert(ReadPack("global.rpk", open) == expected);
+    assert(!ReadPack("post.rpk", open));
     Put(index, 8, 134000000000000000, 8);
     Put(index, 0x45, (13 << 16) | 12, 8);
-    assert(ReadGlobal(open) == expected);
+    Put(index, 0x51, PackNameHash("POST.RPK", 173, 193));
+    assert(ReadPack("post.rpk", open) == expected);
     const auto corrupt = volume[74];
     volume[74] = 0;
-    assert(!ReadGlobal(open));
+    assert(!ReadPack("post.rpk", open));
     volume[74] = corrupt;
     volume.pop_back();
-    assert(!ReadGlobal(open));
+    assert(!ReadPack("post.rpk", open));
 }
 
 void TestRwlocks() {

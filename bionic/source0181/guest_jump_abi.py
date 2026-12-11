@@ -49,7 +49,8 @@ def apply(root:Path):
     const bool do_setjmp = is_libc && (hash == "gNQ1V2vfXDE" || hash == "sjpkrhugvVI");
     const bool do_longjmp = is_libc && (hash == "lKEN2IebgJ0" || hash == "+F+9hhi6k9Q");
     constexpr u8 guest_memcpy[]{0x48,0x89,0xf8,0x48,0x89,0xd1,0xfc,0xf3,0xa4,0xc3};
-    const bool do_memcpy = BachataCompat::Order1886() && is_libc && hash == "Q3VBxCXhUHs";
+    const bool do_memcpy = (BachataCompat::Order1886() || BachataCompat::Driveclub()) &&
+                           is_libc && hash == "Q3VBxCXhUHs";
     auto* const code = static_cast<u8*>(page);
     std::size_t written = 0;
     if (do_memcpy) {
@@ -59,7 +60,7 @@ def apply(root:Path):
         }
         std::memcpy(code,guest_memcpy,sizeof(guest_memcpy));
         written=sizeof(guest_memcpy);
-        std::fprintf(stderr,"BIONIC_ORDER_GUEST_MEMCPY_VENEER bytes=%zu\\n",written);
+        std::fprintf(stderr,"BIONIC_GUEST_MEMCPY_VENEER bytes=%zu\\n",written);
     } else if (do_setjmp || do_longjmp) {
         const u8* native_code = do_setjmp ? guest_setjmp : guest_longjmp;
         const size_t bytes = do_setjmp ? sizeof(guest_setjmp) : sizeof(guest_longjmp);

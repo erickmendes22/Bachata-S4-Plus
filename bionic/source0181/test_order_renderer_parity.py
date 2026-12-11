@@ -53,7 +53,8 @@ assert "res.array_size || res.NumBindings(stage)!=1" in r
 assert "if(entry.handle || entry.guest_address) return false" in c
 assert "order_set_key.addresses[i]!=0" in r
 assert "cold={} key={} generation={} image={}" in r
-assert "order_vrs_supported=add_extension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)" in i
+assert "coarse_rate_supported=add_extension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)" in i
+assert "order_vrs_enabled.store(order_vrs_requested && coarse_rate_supported" in i
 assert "rate.sampleCounts&vk::SampleCountFlagBits::e1" in i
 assert "device_chain.unlink<vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>()" in i
 assert "dynamic_states.push_back(vk::DynamicState::eFragmentShadingRateKHR)" in g

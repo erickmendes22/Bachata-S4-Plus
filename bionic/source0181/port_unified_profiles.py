@@ -156,4 +156,14 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_driveclub_archive(root)
     apply_driveclub_rwlock(root)
     apply_daedalus_idle_retirement(root)
+    from port_retail_playgo import apply as apply_retail_playgo
+    from port_spider_staged_readback import apply as apply_spider_staged_readback
+    from port_elden_vrs import apply as apply_elden_vrs
+    from port_retail_shader_cache import apply as apply_retail_shader_cache
+    from port_retail_gpu_scheduling import apply as apply_retail_gpu_scheduling
+    apply_retail_playgo(root)
+    apply_spider_staged_readback(root)
+    apply_elden_vrs(root)
+    apply_retail_shader_cache(root)
+    apply_retail_gpu_scheduling(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")

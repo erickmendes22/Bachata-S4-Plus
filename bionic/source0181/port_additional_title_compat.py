@@ -14,7 +14,8 @@ def apply(root: Path) -> None:
 
     titles = "common/bachata_title_ids.h"
     edit(titles, "constexpr bool IsIss", """constexpr bool IsDriveclub(std::string_view serial) {
-    return serial == "CUSA00003" || serial == "CUSA00093";
+    return serial == "CUSA00003" || serial == "CUSA00064" || serial == "CUSA00066" ||
+           serial == "CUSA00093" || serial == "CUSA00879";
 }
 constexpr bool IsIss""")
     space = "core/address_space.cpp"
