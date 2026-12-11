@@ -67,20 +67,7 @@ void TextureCache::TrackImage(ImageId image_id) {""")
     Image& image = slot_images[image_id];
     ASSERT_MSG(!elden_registry || !elden_registry->page_owners.HasOwner(image.image_uid),
                "Unregistering image with a live page owner: uid={}", image.image_uid);""")
-    # Retain the original watcher overflow checks. Identify whether any
-    # remaining overflow originates in a buffer or image update.
-    pages = root / "src/video_core/page_manager.cpp"
-    edit(pages, "            const auto new_perms = state->Update(write_op);",
-         """            ASSERT_MSG(write_op != PageOp::Track || state->num_write_watchers < 255,
-                       "Image watcher overflow page={:#x} addr={:#x} size={:#x}",
-                       page << PM_PAGE_BITS, addr, size);
-            const auto new_perms = state->Update(write_op);""")
-    edit(pages, "            const auto new_perms = state->Update(write_op, update_write, read_op, update_read);",
-         """            ASSERT_MSG(!update_write || write_op != PageOp::Track || state->num_write_watchers < 255,
-                       "Buffer watcher overflow base={:#x} offset_page={}", base_addr, page);
-            const auto new_perms = state->Update(write_op, update_write, read_op, update_read);""")
-
-    # The donor's runtime_mutex.c checks the mutex pointer before dereference
+    # Existing page manager counter assertions remain unchanged. The image\n    # registry owns its exact counts; the underlying tracker still validates\n    # every first/last transition in the shared effective source.\n\n    # The donor's runtime_mutex.c checks the mutex pointer before dereference
     # and returns EINVAL (translated by the existing ORBIS wrapper).
     mutex = root / "src/core/libraries/kernel/threads/mutex.cpp"
     source = mutex.read_text()

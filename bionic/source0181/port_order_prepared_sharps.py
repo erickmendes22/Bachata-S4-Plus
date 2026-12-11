@@ -114,7 +114,10 @@ class Worker {
         }
     }
     void Stop() {
-        for(auto& thread:threads)thread.request_stop();
+        {
+            std::scoped_lock lock{mutex};
+            for(auto& thread:threads)thread.request_stop();
+        }
         cv.notify_all();
         threads.clear(); // join before the queue and synchronization state die
     }
