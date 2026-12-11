@@ -15,9 +15,11 @@ def main() -> None:
     packing = shader[shader.index("struct DistanceOutputs"):shader.index("inline Sirit::Id")]
     pm4 = (src / "video_core/amdgpu/pm4_stream.h").read_text()
     decoder = pm4[pm4.index("constexpr u32 Pm4PacketDwords"):pm4.index("} // namespace AmdGpu")]
+    header = (src / "video_core/amdgpu/liverpool.h").read_text()
+    registers = function(header, "enum ContextRegs : u32")
     liverpool = (src / "video_core/amdgpu/liverpool.cpp").read_text()
     gfx = function(liverpool, "Liverpool::Task Liverpool::ProcessGraphics(")
-    assert "ClearType0ExtentHints(first, end" in gfx
+    assert "ClearType0ExtentHints<ContextRegs>(first, end" in gfx
     assert "owned_buffers, has_ce_commands" in gfx
     assert "const auto packet = ReadPm4Packet(dcb)" in gfx
     assert "if (count <= 1)" in gfx
@@ -34,10 +36,7 @@ def main() -> None:
 @PACKING@
 
 struct Regs { static constexpr u32 ContextRegWordOffset = 0xa000; };
-enum ContextRegs : u32 {
-    DbZInfo = 0xa010, CbColor0Base = 0xa100, CbColor1Base = 0xa110,
-    CbColor0Cmask = 0xa108,
-};
+struct Liverpool { @CONTEXT_REGS@; };
 constexpr u32 NUM_COLOR_BUFFERS = 8;
 @DECODER@
 
@@ -71,9 +70,10 @@ int main() {
     struct Hint { u32 raw = 1; };
     std::array<Hint, 8> colors;
     Hint depth;
-    ClearType0ExtentHints(0xa00f, 0xa011, colors, depth);
+    ClearType0ExtentHints<Liverpool::ContextRegs>(0xa00f, 0xa011, colors, depth);
     assert(depth.raw == 0 && colors[0].raw == 1);
-    ClearType0ExtentHints(0xa118, 0xa119, colors, depth);
+    const u32 cmask1 = Liverpool::CbColor0Cmask + Liverpool::CbColor1Base - Liverpool::CbColor0Base;
+    ClearType0ExtentHints<Liverpool::ContextRegs>(cmask1, cmask1 + 1, colors, depth);
     assert(colors[1].raw == 0 && colors[2].raw == 1);
 
     using Vulkan::ReadbackOverlap;
@@ -95,7 +95,8 @@ int main() {
     assert(!overlap.CanSubmit(shader, 2));
 }
 '''
-    code = code.replace("@PACKING@", packing).replace("@DECODER@", decoder)
+    code = (code.replace("@PACKING@", packing).replace("@DECODER@", decoder)
+            .replace("@CONTEXT_REGS@", registers))
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "daedalus_contracts"
         subprocess.run(["c++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-I", str(src),

@@ -68,7 +68,7 @@ def apply(root: Path) -> None:
                                 packet.data() + 1 + (overlap_first - first),
                                 (overlap_end - overlap_first) * sizeof(u32));
                 }
-                ClearType0ExtentHints(first, end, last_cb_extent, last_db_extent);
+                ClearType0ExtentHints<ContextRegs>(first, end, last_cb_extent, last_db_extent);
             } else {
                 LOG_ERROR(Lib_GnmDriver, "PM4 type 0 register range out of bounds: [{:#x}, {:#x})",
                           first, end);
@@ -202,7 +202,7 @@ constexpr u32 Pm4Type0Base(u32 header) {
     return header & 0xffff;
 }
 
-template<class ColorExtents, class DepthExtent>
+template<class ContextRegs, class ColorExtents, class DepthExtent>
 void ClearType0ExtentHints(u32 first, u32 end, ColorExtents& cb, DepthExtent& db) {
     if (end <= Regs::ContextRegWordOffset) return;
     const auto writes = [first, end](u32 reg) { return first <= reg && reg < end; };
