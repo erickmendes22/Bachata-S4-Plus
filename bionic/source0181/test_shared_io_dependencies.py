@@ -17,6 +17,10 @@ from test_shared_io_fios_exports import block, program as resolver_program
 SUPPORT = r'''
 using u8=uint8_t;using s16=int16_t;using s64=int64_t;
 #define PS4_SYSV_ABI
+namespace BachataCompat {
+bool fixture_driveclub{};
+bool Driveclub() { return fixture_driveclub; }
+}
 [[maybe_unused]] constexpr int Lib_DiscMap=4,Lib_LibcInternal=5,Loader=6;
 std::atomic<unsigned> bind_logs{},sdk_logs{},disc_logs{},cxa_logs{},bridge_calls{};
 template<class... T>void Evidence(int category,const char* format,const T&... values){
@@ -329,7 +333,13 @@ unsigned DiscCases(){
 #if FIOS_TEST_FEX
     assert(result==static_cast<s32>(0x81100004)&&flags==7&&a==8&&b==9);
     assert(Func_7C980FFB0AA27E7A(nullptr,-1,-1,nullptr,nullptr,nullptr)==result);
-    assert(disc_logs==1);return 2;
+    assert(disc_logs==1);
+    BachataCompat::fixture_driveclub = true;
+    assert(Func_7C980FFB0AA27E7A(nullptr,0,1,&flags,&a,&b) == 0);
+    assert(flags == 0 && a == 0 && b == 0);
+    assert(Func_7C980FFB0AA27E7A(nullptr,0,1,nullptr,nullptr,nullptr) == 0);
+    BachataCompat::fixture_driveclub = false;
+    return 4;
 #else
     assert(result==0&&flags==0&&a==0&&b==0&&disc_logs==0);return 1;
 #endif

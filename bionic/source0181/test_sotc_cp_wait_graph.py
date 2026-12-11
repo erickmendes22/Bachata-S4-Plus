@@ -85,6 +85,9 @@ template<class CV,class P> void CondvarWait(CV& cv,
     cv.wait(lk,[&]{return stop.stop_requested() || pred();});
 }
 }
+namespace BachataCompat {
+bool SpiderMan() { return IsSpiderMan(Common::ElfInfo::Instance().GameSerial()); }
+}
 namespace VideoCore { void StartCapture(){} void EndCapture(){} }
 namespace Platform {
 enum class InterruptId { GpuIdle };
@@ -338,8 +341,10 @@ void BackoffCase(bool stop_while_false) {
     Liverpool cp;
     VideoOutPort port;
     cp.vo_port=&port;port.buffer_labels[0]=1;
+    u64 memory_label = 1;
+    auto& label = BachataCompat::SpiderMan() ? memory_label : port.buffer_labels[0];
     PM4CmdWaitRegMem packet;
-    packet.address=reinterpret_cast<u32*>(&port.buffer_labels[0]);
+    packet.address=reinterpret_cast<u32*>(&label);
     std::atomic<u64> observed{~u64{0}};
     std::atomic<bool> queue_unlocked{false};
     cp.submit_cv.on_timed_wait=[&]{
@@ -353,16 +358,16 @@ void BackoffCase(bool stop_while_false) {
     cp.mapped_queues[0].submits.push(task.handle);cp.num_submits=1;
     std::jthread worker([&](std::stop_token stop){cp.Process(stop);});
     Until([&]{return cp.submit_cv.timed_waits.load(std::memory_order_acquire)>0;});
-    assert(cp.submit_cv.last_us==100 && queue_unlocked.load());
+    assert(cp.submit_cv.last_us==(BachataCompat::SpiderMan() ? 50 : 100) && queue_unlocked.load());
     assert(observed.load()==1 && cp.num_submits==1);
     if(stop_while_false) {
         Stop(cp,worker);
-        assert(port.buffer_labels[0]==1 && cp.num_submits==1);
+        assert(label==1 && cp.num_submits==1);
     } else {
         // The value changes on CP only, avoiding a fixture predicate data race.
-        cp.SendCommand<true>([&]{port.buffer_labels[0]=0;});
+        cp.SendCommand<true>([&]{label=0;});
         Until([&]{return cp.num_submits==0;});
-        assert(port.buffer_labels[0]==0);
+        assert(label==0);
         Stop(cp,worker);
     }
 }
@@ -481,7 +486,7 @@ int main(){
     AscPublicationCase(false);AscPublicationCase(true);LateAscCase();
     std::cout<<"ASC_PUBLICATION_PASS new/known queues, exact unlock and late wake\n";
     MultiQueueBreadcrumbCase(2);MultiQueueBreadcrumbCase(3);
-    for(const char* serial:{"CUSA08809","CUSA08034","CUSA00785","OTHER","CUSA08809"}) {
+    for(const char* serial:{"CUSA08809","CUSA08034","CUSA00785","CUSA02299","OTHER","CUSA08809"}) {
         Common::ElfInfo::Instance().serial=serial;
         const bool cooperative=std::string(serial)=="CUSA08809" || std::string(serial)=="CUSA08034";
         assert(SotcCommandWaitEnabled()==cooperative);
@@ -489,6 +494,7 @@ int main(){
         if(cooperative) {
             SyncCommandCase();BackoffCase(false);BackoffCase(true);PredicateAndBreadcrumb();
         }
+        if(BachataCompat::SpiderMan()) { BackoffCase(false); BackoffCase(true); }
         std::cout<<"CP_WAIT_GRAPH_PASS serial="<<serial<<" cooperative="<<cooperative<<'\n';
     }
 }
@@ -615,7 +621,7 @@ int main(){
         "drop_command_dispatch": (
             "callback();\n        cp_progress = true;", "cp_progress = true;"),
         "remove_backoff": (
-            "if (!SotcCommandWaitEnabled()) return;\n    // The active donor backs off",
+            "if (!SotcCommandWaitEnabled() && !spider) return;\n    // The active donor backs off",
             "return;\n    // The active donor backs off"),
         "corrupt_observed": ("if (observed) *observed = value;", "if (observed) *observed = 0;"),
         "publish_task_before_count": (
@@ -652,6 +658,7 @@ def main():
             path.write_text(code)
             binary = path.with_suffix("")
             subprocess.run(["g++", "-std=c++20", "-O1", "-g", "-pthread", "-fsanitize=undefined",
+                            "-I", str(args.source / "src"), "-include", "common/bachata_title_ids.h",
                             "-fno-sanitize-recover=all", str(path), "-o", str(binary)], check=True)
             try:
                 result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=12)

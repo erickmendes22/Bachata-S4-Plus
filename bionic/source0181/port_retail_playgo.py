@@ -100,6 +100,19 @@ static bool IsRetailPackage(std::string_view serial, Core::FileSys::MntPoints& m
         (BachataBoot::InstalledPackageTitle(Common::ElfInfo::Instance().GameSerial()) &&
          playgo->HasMetadata() && !playgo->chunks.empty())) {""")
     edit(service, '#include "playgo.h"', '#include <algorithm>\n\n#include "playgo.h"')
+    disc = "core/libraries/disc_map/disc_map.cpp"
+    edit(disc, '#include "common/logging/log.h"',
+         '#include "common/logging/log.h"\n#include "common/bachata_compat_profile.h"')
+    edit(disc, "    // BACHATA_SHARED_IO_DISC_MAP:",
+         """    if (BachataCompat::Driveclub()) {
+        // The Android DRIVECLUB runtime returns a local request for this NID.
+        // IsRequestOnHDD and the bitmap queries retain NO_BITMAP_INFO.
+        if (flags) *flags = 0;
+        if (ret1) *ret1 = 0;
+        if (ret2) *ret2 = 0;
+        return ORBIS_OK;
+    }
+    // BACHATA_SHARED_IO_DISC_MAP:""")
 
 
 PARSER = r'''// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
