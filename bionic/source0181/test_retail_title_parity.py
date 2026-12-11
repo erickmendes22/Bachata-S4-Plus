@@ -18,6 +18,10 @@ def main():
     kernel = (src / "core/libraries/kernel/memory.cpp").read_text()
     hull = (src / "shader_recompiler/ir/passes/hull_shader_transform.cpp").read_text()
     pipeline = (src / "video_core/renderer_vulkan/vk_pipeline_cache.cpp").read_text()
+    liverpool = (src / "video_core/amdgpu/liverpool.cpp").read_text()
+    graphics_commands = function(liverpool, "Liverpool::Task Liverpool::ProcessGraphics(")
+    assert "const bool port_registers = BachataCompat::IsRetailPort(" in graphics_commands
+    assert "if (port_registers && !apply_port_registers(packet))" in graphics_commands
     get_set = (src / "shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp").read_text()
     assert discovery.count("= UnwrapSharpLaneReads(") == 5
     assert "return memory->NameVirtualRange(std::bit_cast<VAddr>(addr), len, name);" in kernel
@@ -110,6 +114,13 @@ std::optional<IR::Patch> Factor(AmdGpu::TessellationType type, u32 index) {
     return get_factor_attr(index);
 }
 int main() {
+    for (auto serial : {"CUSA00003", "CUSA00093", "CUSA02299", "CUSA02999", "CUSA18723", "CUSA28527"}) {
+        assert(BachataCompat::IsRetailPort(serial));
+    }
+    for (auto serial : {"CUSA00552", "CUSA00557", "CUSA00785", "CUSA08809", "CUSA08034", "CUSA00004", ""}) {
+        assert(!BachataCompat::IsRetailPort(serial));
+    }
+
     for (auto serial : {"CUSA00003", "CUSA00093"}) {
         assert(MapHint(serial, VMAType::Flexible, 0xf000000000ULL) == 0x3000000000ULL);
         assert(MapHint(serial, VMAType::Flexible, 0xfbffffc000ULL) == 0x3bffffc000ULL);

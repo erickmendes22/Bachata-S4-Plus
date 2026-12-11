@@ -170,4 +170,6 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_retail_descriptors(root)
     from port_elden_registry import apply as apply_elden_registry
     apply_elden_registry(root)
+    from port_retail_pm4 import apply as apply_retail_pm4
+    apply_retail_pm4(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")
