@@ -13,5 +13,8 @@ set(FFX_VK_PORTABLE_BUILD_FSR4_V07_VULKAN OFF CACHE BOOL "" FORCE)
 set(FFX_VK_PORTABLE_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory("${BACHATA_DRIVE_FSR_SOURCE}" driveclub-ffx EXCLUDE_FROM_ALL)
 include("${BACHATA_DRIVE_FSR_SOURCE}/bachata_dispatch.cmake")
+# The rasterizer calls DriveAA directly. Its implementation belongs to the
+# same core target, not the external FFX SDK or the Vulkan dispatch library.
+target_sources(shadps4 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/vk_drive_aa.cpp")
 target_link_libraries(shadps4 PRIVATE ffx-vulkan::portable)
 target_compile_definitions(shadps4 PRIVATE BACHATA_DRIVE_FSR31=1)
