@@ -124,7 +124,7 @@ void DriveAA::CreatePipelines() {
     }
     const auto device = instance.GetDevice();
     const auto create = [&](Pipeline& pipeline, std::span<const vk::DescriptorType> types,
-                            u32 constant_size, auto code) {
+                            u32 constant_size, std::span<const u32> code) {
         std::array<vk::DescriptorSetLayoutBinding, 6> bindings{};
         for (u32 i = 0; i < types.size(); ++i) {
             bindings[i] = {i, types[i], 1, vk::ShaderStageFlagBits::eCompute};
