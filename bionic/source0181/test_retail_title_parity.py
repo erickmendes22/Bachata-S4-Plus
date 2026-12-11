@@ -5,12 +5,14 @@ import subprocess
 import tempfile
 
 from test_pending_poll import function
+from test_three_port_regressions import verify
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--source", type=Path, required=True)
     src = (cli.parse_args().source / "src").resolve()
+    verify(src)
     discovery = (src / "shader_recompiler/ir/passes/resource_discover_pass.cpp").read_text()
     memory = (src / "core/memory.cpp").read_text()
     kernel = (src / "core/libraries/kernel/memory.cpp").read_text()
@@ -30,8 +32,12 @@ def main():
     assert 'Name(output_attr_array, "out_attrs");' in local and 'DefineVertexBlock();' not in local
     code = (src / "video_core/renderer_vulkan/vk_platform.cpp").read_text()
     assert code.index('setenv("MESA_LOG", "file,android", 0)') < code.index('custom_loader = open_custom()')
-    assert "!ambiguous" in function(hull, "void TessellationPreprocess(")
-    assert 'ShaderBinaryVersion = 346u;' in (
+    preprocess = function(hull, "void TessellationPreprocess(")
+    assert "!ambiguous" in preprocess
+    assert "!reads_lds && hull_stride != 0" in preprocess
+    assert "constants.hs_cp_stride != hull_stride" in preprocess
+    assert "hull->ReadTessConstantBuffer(constants);" in pipeline
+    assert 'ShaderBinaryVersion = 347u;' in (
         src / "video_core/renderer_vulkan/vk_pipeline_serialization.cpp").read_text()
 
     start = memory.index("        constexpr VAddr ps4_flexible_base")

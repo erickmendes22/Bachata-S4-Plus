@@ -234,10 +234,22 @@ static bool IsSharpSource""")
         // Native025 also discovers the real constant-buffer V# in domain
         // shaders that only use constants and never address LDS directly.
         auto* memory = Core::Memory::Instance();
+        const u32 hull_stride = runtime_info.sw.tes.hs_output_cp_stride;
         std::optional<TessSharpLocation> candidate;
         bool ambiguous = false;
+        bool reads_lds = false;
         for (IR::Block* block : program.blocks) {
             for (IR::Inst& inst : block->Instructions()) {
+                switch (inst.GetOpcode()) {
+                case IR::Opcode::LoadSharedU32:
+                case IR::Opcode::LoadSharedU64:
+                case IR::Opcode::WriteSharedU32:
+                case IR::Opcode::WriteSharedU64:
+                    reads_lds = true;
+                    break;
+                default:
+                    break;
+                }
                 if (inst.GetOpcode() != IR::Opcode::ReadConstBuffer || !inst.Arg(1).IsImmediate() ||
                     inst.Arg(1).U32() > static_cast<u32>(TessConstantAttribute::FirstEdgeTessFactorIndex)) {
                     continue;
@@ -262,8 +274,10 @@ static bool IsSharpSource""")
                     }
                 }
                 TessellationDataConstantBuffer constants{};
-                if (!descriptor.Valid() || descriptor.GetSize() != sizeof(constants) ||
+                if (!descriptor.Valid() || descriptor.GetSize() < sizeof(constants) ||
+                    (descriptor.GetSize() != sizeof(constants) && hull_stride == 0) ||
                     !memory->TryReadBacking(descriptor.base_address, &constants, sizeof(constants)) ||
+                    (hull_stride && constants.hs_cp_stride != hull_stride) ||
                     constants.hs_cp_stride == 0 || constants.hs_cp_stride % sizeof(u32) != 0 ||
                     constants.hs_cp_stride > 32 * 4 * sizeof(u32)) {
                     continue;
@@ -280,11 +294,46 @@ static bool IsSharpSource""")
             info.tess_consts_ptr_base = candidate->ptr_base;
             info.tess_consts_dword_offset = static_cast<s32>(candidate->dword_off);
             runtime_info.InitFromTessConstants(tess_constants);
+        } else if (!reads_lds && hull_stride != 0) {
+            // A domain shader without LDS accesses still declares the same
+            // control-point interface as its live hull stage.
+            return;
         }
     }
-    ASSERT(info.tess_consts_dword_offset >= 0);
+    ASSERT_MSG(info.tess_consts_dword_offset >= 0, "Missing tessellation constants for shader {:#x}",
+               info.pgm_hash);
 
     TessConstantUseWalker""")
+
+    replace(cache, """    case SwStage::TessellationEval: {
+        info.sw.tes.tess_type = regs.tess_config.type;""", """    case SwStage::TessellationEval: {
+        if (BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial())) {
+            const auto* hull = infos[u32(SwStage::TessellationControl)];
+            if (hull && hull->tess_consts_dword_offset >= 0) {
+                Shader::TessellationDataConstantBuffer constants{};
+                hull->ReadTessConstantBuffer(constants);
+                info.InitFromTessConstants(constants);
+            }
+        }
+        info.sw.tes.tess_type = regs.tess_config.type;""")
+    replace("shader_recompiler/specialization.h",
+            """        if (info->sw_stage == SwStage::TessellationControl ||
+            info->sw_stage == SwStage::TessellationEval) {""",
+            """        if (info->sw_stage == SwStage::TessellationControl ||
+            (info->sw_stage == SwStage::TessellationEval && info->tess_consts_dword_offset >= 0)) {""")
+    recompiler = "shader_recompiler/recompiler.cpp"
+    replace(recompiler, """    Shader::Optimization::ReadLaneEliminationPass(program);
+    if (info.sw_stage == SwStage::TessellationControl) {""",
+            """    const bool defer_lane_elimination =
+        (info.sw_stage == SwStage::TessellationControl || info.sw_stage == SwStage::TessellationEval) &&
+        BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial());
+    if (!defer_lane_elimination) Shader::Optimization::ReadLaneEliminationPass(program);
+    if (info.sw_stage == SwStage::TessellationControl) {""")
+    replace(recompiler, "    Shader::Optimization::RingAccessElimination(program, runtime_info);",
+            """    Shader::Optimization::RingAccessElimination(program, runtime_info);
+    if (defer_lane_elimination) Shader::Optimization::ReadLaneEliminationPass(program);""")
+    replace(recompiler, '#include "common/elf_info.h"',
+            '#include "common/bachata_title_ids.h"\n#include "common/elf_info.h"')
 
     # Stored modules compiled before the descriptor and tessellation changes
     # must be rebuilt once. Native pipeline stable-key format is unchanged.

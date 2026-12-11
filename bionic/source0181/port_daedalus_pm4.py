@@ -161,9 +161,11 @@ def apply(root: Path) -> None:
     } else if (BachataCompat::IsEldenRing(serial) || BachataCompat::IsSpiderMan(serial) ||
                BachataCompat::IsDriveclub(serial)) {
         const char* option = std::getenv("BB_DRAW_PIPE");
-        enabled = option && option[0] ? option[0] == '1' : cpus >= 8;
+        // Android/FEX must keep publication on the CP until it can transfer
+        // the donor's ordered fence and interrupt ownership with each draw.
+        enabled = option && option[0] == '1';
         reason = option && option[0] ? (enabled ? "environment_enabled" : "environment_disabled") :
-            (enabled ? "port_cpu_default" : "fewer_than_8_cpus");
+            "port_inline_fence_ownership";
     }
     // The Vulkan recorder""")
     replace('#include "common/elf_info.h"',

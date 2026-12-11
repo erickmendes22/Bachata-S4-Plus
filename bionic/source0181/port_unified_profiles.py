@@ -148,6 +148,12 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     from port_daedalus_depth_pass import apply as apply_daedalus_depth_pass
     apply_daedalus_depth_pass(root)
     from port_driveclub_cube import apply as apply_driveclub_cube
+    from port_driveclub_archive import apply as apply_driveclub_archive
+    from port_driveclub_rwlock import apply as apply_driveclub_rwlock
+    from port_daedalus_idle_retirement import apply as apply_daedalus_idle_retirement
     apply_driveclub_cube(root)
     apply_driveclub_engine_patches(root)
+    apply_driveclub_archive(root)
+    apply_driveclub_rwlock(root)
+    apply_daedalus_idle_retirement(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")

@@ -40,7 +40,7 @@ def apply(root: Path) -> None:
                                   ? instance.GetLimits().maxCullDistances : 0,
         .max_combined_clip_cull_distances = instance.GetLimits().maxCombinedClipAndCullDistances,""")
     edit(f"{renderer}/vk_pipeline_serialization.cpp", "ShaderBinaryVersion = 345u",
-         "ShaderBinaryVersion = 346u")
+         "ShaderBinaryVersion = 347u")
 
     (src / shader / "distance_outputs.h").write_text(DISTANCE_OUTPUTS)
     edit(f"{shader}/spirv_emit_context.h", '#include "shader_recompiler/info.h"',
