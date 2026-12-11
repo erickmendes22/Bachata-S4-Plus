@@ -10,6 +10,13 @@ struct PipelineCache::RetailPreparation {
         vk::ShaderModule module{};
         size_t permutation{};
         std::vector<u32> fetch_code;
+        Known(const Shader::Info& source, const Shader::StageSpecialization& live,
+              const Shader::StageSpecialization& stored, vk::ShaderModule handle, size_t index)
+            : info(source), spec(stored), live_runtime(live.runtime_info), live_start(live.start),
+              module(handle), permutation(index), fetch_code(live.fetch_shader_data.captured_code) {
+            spec.info = &info;
+            spec.fetch_shader_data = live.fetch_shader_data;
+        }
     };
     std::mutex mutex;
     std::unordered_map<VAddr, std::shared_ptr<const Known>> known;
@@ -83,16 +90,10 @@ void PipelineCache::RememberRetailStage(const Shader::ShaderParams& params,
     if(it!=prep.known.end() && it->second->module==module && it->second->permutation==perm &&
        it->second->info.pgm_hash==params.hash && it->second->live_runtime==live.runtime_info &&
        it->second->live_start==live.start && it->second->fetch_code==live.fetch_shader_data.captured_code) return;
-    auto k=std::make_shared<RetailPreparation::Known>();
-    k->info=info;
+    auto k=std::make_shared<RetailPreparation::Known>(info,live,stored,module,perm);
     k->info.user_data={};k->info.params.reset();k->info.pgm_base=params.Base();
     k->info.flattened_ud_buf.clear();k->info.srt_guest_sources.clear();
-    k->spec=stored;k->spec.info=&k->info;
-    k->live_runtime=live.runtime_info;k->live_start=live.start;
-    k->spec.fetch_shader_data=live.fetch_shader_data;
-    k->module=module;k->permutation=perm;
     if(info.has_fetch_shader) {
-        k->fetch_code=live.fetch_shader_data.captured_code;
         if(k->fetch_code.empty() || k->fetch_code.size()>1024) return;
     }
     if(prep.known.size()>=4096 && it==prep.known.end()) prep.known.clear();

@@ -78,6 +78,7 @@ using SrtWalkerCode = const u32*;''')
     bool TryRetailStage(const Shader::ShaderParams&,const Shader::Info&,const Shader::RuntimeInfo&,
         const Shader::Backend::Bindings&,const Program::Module&,size_t);''')
     edit(h,'#include <functional>','#include <functional>\n#include <chrono>')
+    edit(h,'namespace AmdGpu {\nclass Liverpool;', 'namespace AmdGpu {\nunion Regs;\nclass Liverpool;')
     p='video_core/renderer_vulkan/vk_pipeline_cache.cpp'
     edit(p,'#include "core/debug_state.h"','#include "core/debug_state.h"\n#include "core/memory.h"\n#include "video_core/amdgpu/pm4_registers.h"')
     edit(p,'PipelineCache::PipelineCache(const Instance& instance_,',

@@ -569,7 +569,10 @@ def make_program(src: Path) -> str:
         "METHODS": methods,
         "RUNTIME": block(read("video_core/renderer_vulkan/vk_runtime.cpp"), "void Runtime::CopyAliasImage("),
     }
-    program = PROGRAM
+    # Consumers of make_program() also compile the exact registry methods.
+    # Include the real ledger in the generated translation unit, not only in
+    # this script's compiler flags (barrier census imports this fixture).
+    program = '#include "video_core/texture_cache/image_page_owners.h"\n' + PROGRAM
     if census:
         program = program.replace("#define LOG_INFO IgnoreLog",
             '#define LOG_INFO IgnoreLog\n#include "video_core/renderer_vulkan/order_resource_census.h"', 1)
@@ -593,7 +596,7 @@ def main() -> None:
     compiler = shlex.split(os.environ.get("CXX", "c++")) + [
         "-std=c++23", "-O1", "-g", "-fsanitize=undefined", "-fno-sanitize-recover=all",
         "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
-        "-pthread", "-I", str(src), "-include", str(src/"video_core/texture_cache/image_page_owners.h")]
+        "-pthread", "-I", str(src)]
     with tempfile.TemporaryDirectory(prefix="order-image-alias-") as tmp:
         temp = Path(tmp)
         def run(label: str, text: str, *, only: str = "", negative: bool = False,
