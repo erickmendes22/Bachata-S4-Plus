@@ -131,6 +131,8 @@ jobs:
           python3 bionic/source0181/test_additional_title_compat.py --source generic-upstream
           python3 bionic/source0181/test_retail_title_parity.py --source generic-upstream
           python3 bionic/source0181/test_elden_image_registry.py --source generic-upstream
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I generic-upstream/src bionic/source0181/test_elden_image_page_owners.cpp -o /tmp/test-elden-image-page-owners
+          /tmp/test-elden-image-page-owners
           python3 bionic/source0181/test_driveclub_lighting.py --source generic-upstream
           python3 bionic/source0181/test_daedalus_contracts.py --source generic-upstream
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I generic-upstream/src bionic/source0181/test_sotc_load_flush.cpp -o /tmp/test-sotc-load-flush

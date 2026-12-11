@@ -19,16 +19,23 @@ ImageId TextureCache::FindEldenImageLocked(ImageDesc& desc, bool exact_fmt) {
     ImageIds images;
     const auto matches = ImageLookup::Collect<Traits::PAGE_BITS>(
         info, view_type, exact_fmt, page_table, slot_images, images);
-    auto id = matches.exact;
+    const auto registered = [&](ImageId candidate) {
+        return candidate && slot_images.IsAllocated(candidate) &&
+            True(slot_images[candidate].flags & ImageFlagBits::Registered);
+    };
+    auto id = registered(matches.exact) ? matches.exact : ImageId{};
     int mip = -1;
     int layer = -1;
     if (!id) {
         for (const auto candidate : images) {
-            if (!slot_images.IsAllocated(candidate)) continue;
+            // DeleteImage retires slots after GPU completion, but they stop
+            // being registry candidates as soon as UnregisterImage runs.
+            if (!registered(candidate)) continue;
+            if (id && !registered(id)) { id = {}; mip = layer = -1; }
             const auto& merged = id ? slot_images[id].info : info;
             const auto [resolved, view_mip, view_layer] =
                 ResolveOverlap(merged, desc.type, candidate, id);
-            if (!resolved) continue;
+            if (!registered(resolved)) continue;
             if (resolved != id || view_mip >= 0) {
                 mip = view_mip;
                 layer = view_layer;
@@ -37,6 +44,7 @@ ImageId TextureCache::FindEldenImageLocked(ImageDesc& desc, bool exact_fmt) {
         }
     }
 
+    if (id && !registered(id)) { id = {}; mip = layer = -1; }
     if (id) {
         const auto& resolved = slot_images[id].info;
         if (!EldenViewTypeCompatible(view_type, resolved.type) ||
