@@ -15,10 +15,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ports/android-fex/
 from catalog import merge_runtime_catalog, port_catalog
 
 ISS_IDS = ("CUSA00004", "CUSA00223", "CUSA00263")
+SPIDER_MAN_FILE = "MarvelsSpiderMan_CUSA02999_0100.xml"
 
 
 def selector(patch):
     return tuple(patch.get(key) for key in ("Title", "Name", "Author", "AppVer", "AppElf"))
+
+
+def guard_spider_man_patches(xml):
+    """Apply the existing R26 byte recipes atomically through the core patcher."""
+    root = ET.fromstring(xml)
+    if {node.text for node in root.findall("TitleID/ID")} != {"CUSA02299", "CUSA02999"}:
+        raise ValueError("Spider-Man R26 patch identities changed")
+    patches = root.findall("Metadata")
+    if len(patches) != 7:
+        raise ValueError("Expected the seven verified Spider-Man R26 patches")
+    resolutions = {"Resolution 1280x720": "1280x720", "Resolution 1600x900": "1600x900"}
+    for patch in patches:
+        if patch.get("AppElf") != "eboot.bin" or patch.get("AppVer") != "01.00":
+            raise ValueError("Spider-Man R26 patch executable changed")
+        lines = patch.findall("PatchList/Line")
+        if not lines or any(line.get("Type") != "bytes" or not line.get("Expected") or
+                            len(line.get("Expected")) != len(line.get("Value", "")) for line in lines):
+            raise ValueError("Spider-Man R26 patch lost its original-byte validation")
+        patch.set("RequireAllExpected", "true")
+        patch.set("StrictAppVersion", "true")
+        resolution = resolutions.get(patch.get("Name"))
+        if resolution:
+            patch.set("GuestResolution", resolution)
+    ET.indent(root, space="    ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 def update_catalogs(apk, tlou_source: Path, iss_catalog: Path):
@@ -31,6 +57,8 @@ def update_catalogs(apk, tlou_source: Path, iss_catalog: Path):
         tlou_updates, removed = merge_runtime_catalog(runtime, tlou)
         updates.update(tlou_updates)
         for directory in ("patches/bachata-official/", "user/patches/bachata-official/"):
+            spider_man = directory + SPIDER_MAN_FILE
+            updates[spider_man] = guard_spider_man_patches(runtime.read(spider_man))
             index_path = directory + "files.json"
             index = json.loads(updates[index_path])
             file = "InfamousSecondSon.xml"

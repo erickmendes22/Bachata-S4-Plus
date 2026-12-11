@@ -73,7 +73,7 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
         (!BachataCompat::IsTlou(g_game_serial) || BachataTlouBoot::active_profile != 111))
         return reject("unverified TLOU executable");
     if (!def.resolution_group.empty() && choices.applied_internal_resolution)
-        return reject("select one TLOU internal resolution");""")
+        return reject("select one internal resolution");""")
     edit(patcher, "    std::unordered_set<std::string> ambiguous;",
          "    std::unordered_set<std::string> ambiguous;\n    mutable bool applied_internal_resolution{};")
     edit(patcher, '    LOG_INFO(Loader, "BACHATA_PATCH_GROUP_APPLIED name={} writes={} expected=verified",',
@@ -122,4 +122,6 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     load_flush(root)
     from port_additional_title_compat import apply as apply_additional_titles
     apply_additional_titles(root)
+    from port_retail_title_parity import apply as apply_retail_title_parity
+    apply_retail_title_parity(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")

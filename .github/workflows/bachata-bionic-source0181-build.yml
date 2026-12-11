@@ -129,6 +129,7 @@ jobs:
           python3 bionic/source0181/test_sotc_stall_progress.py --source generic-upstream
           python3 bionic/source0181/test_sotc_fence_publication.py --source generic-upstream
           python3 bionic/source0181/test_additional_title_compat.py --source generic-upstream
+          python3 bionic/source0181/test_retail_title_parity.py --source generic-upstream
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I generic-upstream/src bionic/source0181/test_sotc_load_flush.cpp -o /tmp/test-sotc-load-flush
           /tmp/test-sotc-load-flush
           python3 bionic/source0181/test_donor_appcontent.py --source generic-upstream
