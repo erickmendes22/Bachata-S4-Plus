@@ -626,8 +626,12 @@ def main() -> None:
     bind = block(raster, "void Rasterizer::BindBuffers(")
     selection = bind[bind.index("                std::shared_ptr<VideoCore::Buffer> isolated;"):
                      bind.index("                const u64 offset_aligned")]
+    mapped_end = bind.index("            const u64 bounded = std::min(mapped, limit);")
+    null_binding = bind.index("else if (vsharp.base_address == 0 || bounded == 0 ||", mapped_end)
     bound = bind[bind.index("            const bool readconst ="):
-                 bind.index("                if (size != vsharp.GetSize())")]
+                 bind.index("\n", mapped_end) + 1]
+    bound += "            " + bind[null_binding + len("else "):
+                                   bind.index("                if (size != vsharp.GetSize())")]
     bound = bound.replace("                buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);",
                           "                return 0;")
     bound += "                return size;\n            }\n"

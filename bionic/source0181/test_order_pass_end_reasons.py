@@ -118,6 +118,13 @@ int main(){
 
 def source_contracts(src: Path) -> None:
     calls = dict(CALLS)
+    blit = "video_core/texture_cache/blit_helper.cpp"
+    calls[blit] = dict(calls[blit])
+    calls[blit]["void BlitHelper::DrawColorBlit("] = calls[blit].pop(
+        "void BlitHelper::CopyBetweenMsImages(")
+    blit_source = (src / blit).read_text()
+    for entry in ("CopyBetweenMsImages", "CopyDepthAsColor"):
+        assert "DrawColorBlit(" in block(blit_source, f"void BlitHelper::{entry}(")
     presenter = src / "video_core/renderer_vulkan/vk_presenter.cpp"
     if "EndRendering(Vulkan::OrderPassEndReason::Present)" in presenter.read_text():
         calls.update(PRESENT_CALLS)

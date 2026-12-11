@@ -195,7 +195,7 @@ def runtime_program(source: Path) -> str:
     code=memo.program(source).split("using namespace Vulkan;\nbool enabled=true,inline_enabled=false;")[0]
     code=code.replace("#include <atomic>", '#include <atomic>\n#include "video_core/renderer_vulkan/vk_barrier_tracker.h"',1)
     code=code.replace("namespace VideoCore {", "namespace VideoCore {\nstruct Buffer {};",1)
-    code=code.replace("eDepthStencilAttachmentRead=64", "eDepthStencilAttachmentRead=64,eShaderRead=128,eIndexRead=256,eVertexAttributeRead=512,eUniformRead=1024,eTransferRead=2048,eMemoryRead=4096,eIndirectCommandRead=8192,eTransformFeedbackWriteEXT=16384",1)
+    code=code.replace("eDepthStencilAttachmentRead=64", "eDepthStencilAttachmentRead=64,eIndexRead=256,eVertexAttributeRead=512,eUniformRead=1024,eTransferRead=2048,eMemoryRead=4096,eIndirectCommandRead=8192,eTransformFeedbackWriteEXT=16384",1)
     code=code.replace(block(code,"struct Runtime {")+";",RUNTIME,1)
     runtime=(source/"src/video_core/renderer_vulkan/vk_runtime.cpp").read_text()
     extra="\n".join(block(runtime,s) for s in ("bool Runtime::IsBufferAccessed(","void Runtime::AccessBuffer(","void Runtime::MakeCurrent("))

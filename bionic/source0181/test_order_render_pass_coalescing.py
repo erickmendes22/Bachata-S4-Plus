@@ -83,7 +83,7 @@ template<class E>constexpr Flags<E> operator&(Flags<E> a,E b){return a&Flags<E>{
 using ImageAspectFlags=Flags<ImageAspectFlagBits>;
 enum class PipelineStageFlagBits2:u64{eNone=0,eAllCommands=1,eColorAttachmentOutput=2,eEarlyFragmentTests=4,eLateFragmentTests=8,eAllGraphics=16};
 using PipelineStageFlags2=Flags<PipelineStageFlagBits2>;
-enum class AccessFlagBits2:u64{eNone=0,eTransferWrite=1,eShaderWrite=2,eMemoryWrite=4,eShaderRead=64,
+enum class AccessFlagBits2:u64{eNone=0,eTransferWrite=1,eShaderWrite=2,eMemoryWrite=4,eShaderRead=128,
  eColorAttachmentWrite=8,eColorAttachmentRead=16,eDepthStencilAttachmentWrite=32,eDepthStencilAttachmentRead=64};
 using AccessFlags2=Flags<AccessFlagBits2>;
 enum class AttachmentLoadOp:u32{eLoad,eClear};
