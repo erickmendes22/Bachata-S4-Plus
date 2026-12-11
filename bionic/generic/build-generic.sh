@@ -67,6 +67,15 @@ if [[ "${BIONIC_SOURCE0181_PREPATCHED:-0}" == 1 ]]; then
   echo "BIONIC_SHADNET_PROTOC_HOST=$HOST_PROTOC"
 fi
 
+DRIVE_FSR_ARGS=()
+if [[ "${BIONIC_SOURCE0181_PREPATCHED:-0}" == 1 ]]; then
+  bash "$ROOT/bionic/source0181/driveclub/stage_fsr.sh" "$SRC" "$WORK"
+  DRIVE_FSR_ARGS=(
+    "-DBACHATA_DRIVE_FSR_SOURCE=$WORK/driveclub-fsr-5547c1d27264ef4918f083baee17697dd7a705fe/gpu/third_party/fsr-vulkan"
+    "-DBACHATA_DRIVE_FSR_DISPATCH=$WORK/driveclub-fsr-dispatch.cpp"
+  )
+fi
+
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=33 -DANDROID_STL=c++_shared \
@@ -76,7 +85,7 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DFEXCORE_GUEST_CPU_SOURCE_DIR="$FEX_SOURCE" \
   -DFEXCORE_GUEST_CPU_BUILD_DIR="$FEX_BUILD" \
   -DIMGUI_FONT_EMBED_EXECUTABLE="$HOST_FONT_EMBED" \
-  "${PROTOC_CMAKE_ARGS[@]}" \
+  "${PROTOC_CMAKE_ARGS[@]}" "${DRIVE_FSR_ARGS[@]}" \
   -DBACHATA_ANDROID_FFMPEG_PREFIX="$WORK/deps/prefix" \
   -DCMAKE_PREFIX_PATH="$WORK/deps/prefix" \
   -DCMAKE_FIND_ROOT_PATH="$WORK/deps/prefix"

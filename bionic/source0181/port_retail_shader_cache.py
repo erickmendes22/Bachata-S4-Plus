@@ -26,6 +26,15 @@ def apply(root: Path) -> None:
     edit("cache_storage.cpp", "GetUserPath(PathType::CacheDir) / game_info.GameSerial();",
          "GetUserPath(PathType::CacheDir) / name;")
 
+    pipeline_cache = "renderer_vulkan/vk_pipeline_cache.cpp"
+    edit(pipeline_cache, "        .subgroup_size = instance.SubgroupSize(),", """        // Match the executable subgroup requested by ComputePipeline. On
+        // Turnip, the physical default can be 128 while this pipeline runs
+        // on wave64. Selecting the wrong lowering also changes LDS sizing.
+        .subgroup_size =
+            BachataCompat::IsRetailPort(Common::ElfInfo::Instance().GameSerial()) &&
+                    instance.IsSubgroupSize64Supported(vk::ShaderStageFlagBits::eCompute)
+                ? 64u : instance.SubgroupSize(),""")
+
     serialization = "renderer_vulkan/vk_pipeline_serialization.cpp"
     edit(serialization, '#include "common/serdes.h"',
          '#include "common/serdes.h"\n#include "common/bachata_compat_profile.h"')

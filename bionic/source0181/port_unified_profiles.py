@@ -173,3 +173,5 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     from port_retail_pm4 import apply as apply_retail_pm4
     apply_retail_pm4(root)
     print("BACHATA_UNIFIED_PROFILES_APPLIED")
+    from port_drive_temporal import apply as apply_drive_temporal
+    apply_drive_temporal(root)
