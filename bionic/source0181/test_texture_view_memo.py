@@ -187,7 +187,7 @@ struct Scheduler {
     void Finish(){while(!pending.empty()){auto fn=std::move(pending.front());pending.pop_front();fn();}}
 };
 struct TextureCache {
-    struct Registry { struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
+    struct Registry { ImagePageOwners page_owners; struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
     Registry* elden_registry{};
     enum class BindingType {Texture,Storage,RenderTarget,DepthTarget};
     struct ImageDesc {
@@ -533,7 +533,7 @@ def run(root):
             cpp.write_text(source)
             subprocess.run(['c++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                 '-Wno-parentheses', '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                '-pthread', str(cpp), '-o', str(binary)], check=True)
+                '-pthread', '-include', str((root/'src/video_core/texture_cache/image_page_owners.h').resolve()), str(cpp), '-o', str(binary)], check=True)
             return binary
 
         binary = build('effective', code)

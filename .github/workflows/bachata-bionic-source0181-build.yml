@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   bionic-source-preflight:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') || contains(github.event.head_commit.message, '[check-native]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-apk]') || contains(github.event.head_commit.message, '[check-native]') || contains(github.event.head_commit.message, '[source-audit]') }}
     name: Fast Bionic/FEX source and ABI audit (no APK)
     runs-on: ubuntu-24.04
     # The full regression set includes presentation/alias mutation builds.
@@ -44,6 +44,17 @@ jobs:
           python3 bionic/source0181/rebase_arm64.py --source generic-upstream --output out/source0181
           python3 bionic/source0181/port_0181.py --source generic-upstream --report out/source0181/bionic-0181-parity.json
           grep -Fq 'set(EMULATOR_VERSION_MINOR "18")' generic-upstream/CMakeLists.txt
+      - name: Export effective core and pinned donor sources for parity inspection
+        if: ${{ contains(github.event.head_commit.message, '[source-audit]') }}
+        run: |
+          python3 bionic/source0181/export_effective_port_sources.py --source generic-upstream --output out/effective-port-sources.zip
+      - name: Upload effective source comparison artifact
+        if: ${{ contains(github.event.head_commit.message, '[source-audit]') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bachata-effective-port-sources
+          path: out/effective-port-sources.zip
+          if-no-files-found: error
       - name: Validate overlays and native source patch application
         run: |
           set -euo pipefail

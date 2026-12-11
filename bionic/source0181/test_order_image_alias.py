@@ -212,7 +212,7 @@ struct Runtime {
 };
 struct Metadata {std::function<void()>interleave;void Write(VAddr,u64){}void Unmap(VAddr,u64){if(interleave){auto f=std::move(interleave);interleave={};f();}}};
 struct TextureCache {
-    struct Registry { struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
+    struct Registry { ImagePageOwners page_owners; struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
     Registry* elden_registry{};
  enum class BindingType{Texture,Storage,RenderTarget,DepthTarget};
  struct ImageDesc{ImageInfo info;ImageViewInfo view_info;BindingType type=BindingType::Texture;};
@@ -591,7 +591,7 @@ def main() -> None:
     compiler = shlex.split(os.environ.get("CXX", "c++")) + [
         "-std=c++23", "-O1", "-g", "-fsanitize=undefined", "-fno-sanitize-recover=all",
         "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
-        "-pthread", "-I", str(src)]
+        "-pthread", "-I", str(src), "-include", str(src/"video_core/texture_cache/image_page_owners.h")]
     with tempfile.TemporaryDirectory(prefix="order-image-alias-") as tmp:
         temp = Path(tmp)
         def run(label: str, text: str, *, only: str = "", negative: bool = False,

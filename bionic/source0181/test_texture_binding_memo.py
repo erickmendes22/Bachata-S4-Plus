@@ -93,7 +93,7 @@ struct Lru {
 };
 struct Scheduler {u64 tick=1;u64 CurrentTick()const{return tick;}};
 struct TextureCache {
-    struct Registry { struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
+    struct Registry { ImagePageOwners page_owners; struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
     Registry* elden_registry{};
     enum class BindingType {Texture,Storage,RenderTarget,DepthTarget};
     struct ImageDesc {
@@ -347,7 +347,7 @@ def run(root):
     with tempfile.TemporaryDirectory(prefix='order-texture-memo-') as temp:
         temp=Path(temp);source=temp/'test.cpp';source.write_text(code);binary=temp/'test'
         subprocess.run(['c++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-pthread',
-                        str(source),'-o',str(binary)],check=True)
+                        '-include',str((root/'src/video_core/texture_cache/image_page_owners.h').resolve()), str(source),'-o',str(binary)],check=True)
         environment=dict(os.environ);environment.pop('BACHATA_ORDER_TEXTURE_MEMO',None)
         subprocess.run([str(binary)],check=True,env=environment)
         subprocess.run([str(binary),'CUSA08809'],check=True,env=environment)
