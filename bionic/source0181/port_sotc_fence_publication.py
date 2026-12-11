@@ -11,7 +11,8 @@ from pathlib import Path
 
 FENCE_PUBLICATION = r'''void Liverpool::WriteFenceValue(void* address, u64 data, u32 num_bytes) {
     const auto serial = Common::ElfInfo::Instance().GameSerial();
-    if (rasterizer && (serial == "CUSA08809" || serial == "CUSA08034")) {
+    if (rasterizer && (serial == "CUSA08809" || serial == "CUSA08034" ||
+                       BachataCompat::IsSpiderMan(serial) || BachataCompat::IsEldenRing(serial))) {
         // The physical alias cannot fault through the guest's page protection.
         // Resolve GPU bytes before publishing the new label, invalidate older
         // readbacks, and make the next GPU bind upload this CPU-owned value.

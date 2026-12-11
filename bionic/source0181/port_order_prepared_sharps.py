@@ -99,9 +99,8 @@ class Worker {
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<std::function<void()>> queue;
-    std::jthread thread;
-public:
-    Worker():thread([this](std::stop_token stop){
+    std::vector<std::jthread> threads;
+    void Run(std::stop_token stop) {
 #ifdef __linux__
         // Donor preparation uses spare CPU cycles, not the GPU recorder's priority.
         (void)setpriority(PRIO_PROCESS,0,10);
@@ -113,15 +112,35 @@ public:
             auto task=std::move(queue.front());queue.pop_front();
             lock.unlock();task();
         }
-    }){}
-    ~Worker(){thread.request_stop();cv.notify_all();}
-    void TrySubmit(std::function<void()> task) {
+    }
+    void Stop() {
+        for(auto& thread:threads)thread.request_stop();
+        cv.notify_all();
+        threads.clear(); // join before the queue and synchronization state die
+    }
+public:
+    explicit Worker(unsigned count=1) {
+        threads.reserve(count);
+        try {
+            for(unsigned i=0;i<count;++i)
+                threads.emplace_back([this](std::stop_token stop){Run(stop);});
+        } catch(...) {
+            Stop();
+            throw;
+        }
+    }
+    ~Worker(){Stop();}
+    bool TrySubmit(std::function<void()> task) {
         std::unique_lock lock{mutex,std::try_to_lock};
-        if(!lock.owns_lock()||queue.size()>=8)return;
+        if(!lock.owns_lock()||queue.size()>=8)return false;
         queue.emplace_back(std::move(task));lock.unlock();cv.notify_one();
+        return true;
     }
 };
-inline Worker& PrepareWorker(){static Worker worker;return worker;}
+inline Worker& PrepareWorker(unsigned count) {
+    if(count>=4){static Worker retail{4};return retail;}
+    static Worker order{1};return order;
+}
 template<class Info> struct Scope {
     inline static thread_local const Info* active=nullptr;
     const Info* previous;
@@ -156,7 +175,7 @@ template<class Info,std::size_t Count> struct Snapshots {
         else storage.reset();
         pointers.fill(nullptr);
     }
-    void Capture(std::span<const Info* const> stages,bool prepare=false) {
+    void Capture(std::span<const Info* const> stages,unsigned prepare=0) {
         // A helper may outlive the draw. Never reuse its storage until its
         // lease is gone; this also protects the spans into the UD vectors.
         if(!storage||storage.use_count()!=1)storage=std::make_shared<Storage>();
@@ -180,7 +199,7 @@ template<class Info,std::size_t Count> struct Snapshots {
         }
         pointers=s.pointers;
         if constexpr(requires(Info& i){i.order_sharps.Prepare(i);}) {
-            if(prepare)BachataPreparedSharps::PrepareWorker().TrySubmit([lease=storage]{
+            if(prepare)BachataPreparedSharps::PrepareWorker(prepare).TrySubmit([lease=storage]{
                 for(size_t i=0;i<Count;++i)if(lease->pointers[i]) {
                     auto& stage=lease->values[i];
                     stage.order_sharps.Prepare(stage);
@@ -219,7 +238,7 @@ def apply(root):
          '    std::vector<u32> flattened_ud_buf;\n    BachataPreparedSharps::Stage<AmdGpu::Buffer,AmdGpu::Image,AmdGpu::Sampler> order_sharps;')
     edit(h,'    void RefreshFlatBuf() {','    void RefreshFlatBuf() {\n        order_sharps.Reset();')
     edit('video_core/amdgpu/liverpool.cpp','    if(pipeline)op.stages.Capture(pipeline->GetStages());',
-         '    if(pipeline)op.stages.Capture(pipeline->GetStages(),\n        Common::ElfInfo::Instance().GameSerial()=="CUSA00785");')
+         '    if(pipeline)op.stages.Capture(pipeline->GetStages(),\n        BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial()) || BachataCompat::IsEldenRing(Common::ElfInfo::Instance().GameSerial()) ? 4u : (Common::ElfInfo::Instance().GameSerial()=="CUSA00785" ? 1u : 0u));')
     v='video_core/renderer_vulkan/vk_rasterizer.cpp'
     edit(v,'    const u32 flags = u32(res.is_written) | u32(res.is_depth) << 1 | u32(res.is_array) << 2;\n    u64 hash = flags * 0x9E3779B97F4A7C15ull;\n    for (u64 word : key) {\n        hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;\n        hash ^= hash >> 32;\n    }',
          '''    const u32 flags = u32(res.is_written) | u32(res.is_depth) << 1 | u32(res.is_array) << 2;

@@ -158,11 +158,17 @@ def apply(root: Path) -> None:
     }
     // The Vulkan recorder""",
             """            (enabled?"order_cpu_default":"fewer_than_8_cpus");
-    } else if (BachataCompat::IsEldenRing(serial) || BachataCompat::IsSpiderMan(serial) ||
-               BachataCompat::IsDriveclub(serial)) {
+    } else if (BachataCompat::IsEldenRing(serial) || BachataCompat::IsSpiderMan(serial)) {
         const char* option = std::getenv("BB_DRAW_PIPE");
-        // Android/FEX must keep publication on the CP until it can transfer
-        // the donor's ordered fence and interrupt ownership with each draw.
+        // The FIFO owns captured state, ordered EOP/EOS tasks and drains
+        // before a pending write can feed the next guest-dependent lookup.
+        // Keep userfaultfd and debug-marker restrictions above this policy.
+        enabled = !option || option[0] != '0';
+        reason = enabled ? (option ? "environment_enabled" : "retail_ordered_fifo")
+                         : "environment_disabled";
+    } else if (BachataCompat::IsDriveclub(serial)) {
+        const char* option = std::getenv("BB_DRAW_PIPE");
+        // DRIVECLUB has not yet reached its first present in the shared core.
         enabled = option && option[0] == '1';
         reason = option && option[0] ? (enabled ? "environment_enabled" : "environment_disabled") :
             "port_inline_fence_ownership";

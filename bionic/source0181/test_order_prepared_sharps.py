@@ -63,6 +63,32 @@ int main(){
     assert(!packet.storage&&!packet.pointers[0]);
     assert(second_lease->pointers[0]->flattened_ud_buf[0]==789);
     assert(old.flattened_ud_buf[0]==123);
+    // All four retail workers must run simultaneously; one serialized worker
+    // cannot satisfy this barrier. Jobs still use immutable packet leases.
+    {
+        std::mutex gate;
+        std::condition_variable cv;
+        unsigned entered=0;
+        bool release=false;
+        BachataPreparedSharps::Worker pool(4);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(unsigned i=0;i<4;++i) {
+            while(!pool.TrySubmit([&]{
+                std::unique_lock lock(gate);
+                ++entered;cv.notify_all();
+                cv.wait(lock,[&]{return release;});
+            })) {
+                assert(std::chrono::steady_clock::now()<deadline);
+                std::this_thread::yield();
+            }
+        }
+        {
+            std::unique_lock lock(gate);
+            assert(cv.wait_until(lock,deadline,[&]{return entered==4;}));
+            release=true;
+        }
+        cv.notify_all();
+    }
     Info copy=source;copy.order_sharps.Prepare(copy);
     Info replacement=copy;assert(!replacement.order_sharps.ready.load());
 }

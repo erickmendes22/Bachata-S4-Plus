@@ -86,13 +86,12 @@ void TextureCache::TrackImage(ImageId image_id) {""")
     source = mutex.read_text()
     pattern = r"(#define CHECK_AND_INIT_MUTEX[^\n]*\\\n)"
     source, n = re.subn(pattern, lambda m: m[1] +
-                         "    if (!mutex) return POSIX_EINVAL; \\\n", source)
+                         "    if (!mutex) return POSIX_EINVAL; " + chr(92) + "\n", source)
     if n != 1:
         raise ValueError("Mutex static initialization macro changed")
     for name in ("MutexInit", "InitStatic", "posix_pthread_mutex_init",
                  "scePthreadMutexInit", "posix_pthread_mutex_destroy",
                  "posix_pthread_mutex_unlock"):
-        pattern = r"(\b" + name + r"\([^;{}]*?\)\s*\{)"
         # Restrict to definitions, not invocation followed by a block.
         pattern = r"(^[^\n]*\b(?:s32|int)\s+(?:PS4_SYSV_ABI\s+)?" + name + r"\([^;{}]*?\)\s*\{)"
         source, n = re.subn(pattern, lambda m: m[1] +

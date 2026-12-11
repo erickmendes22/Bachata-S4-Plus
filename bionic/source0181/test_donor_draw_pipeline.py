@@ -334,6 +334,20 @@ int main(){
         cp.QueueDirectDraw("draw:{}",nullptr,false,0);cp.DrainDrawQueue();
         assert(cp.draw_worker.joinable() && renderer.observations.size()==1);
     }
+    for(const auto* serial:{"CUSA02299","CUSA18723"}) {
+        Common::ElfInfo::Instance().serial=serial;
+        Vulkan::Rasterizer renderer;Liverpool cp{renderer};
+        assert(cp.DrawPipelineEnabled());
+        cp.regs.reg_array[0]=21;
+        cp.QueueDirectDraw("draw:{}",nullptr,false,0);
+        cp.QueueGpuTask([&]{renderer.ordered.push_back(22);renderer.guest_value=81;});
+        cp.regs.reg_array[0]=23;cp.MarkDrawWords(0,1);
+        cp.QueueDirectDraw("draw:{}",nullptr,false,0);
+        cp.DrainDrawQueue();
+        assert(cp.draw_worker.joinable());
+        assert((renderer.ordered==std::vector<int>{21,22,23}));
+        assert(renderer.prepared_after_write==81);
+    }
     std::cout<<"BACHATA_DONOR_DRAW_PIPE_PASS owned-state/pointed-V#/FIFO/side-effects/lookup-barrier/compute/eviction/4096-wraps\n";
 }
 '''
@@ -346,4 +360,4 @@ with tempfile.TemporaryDirectory() as name:
     subprocess.run(["c++", "-std=c++23", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror",
                     "-I", str(src), str(source), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True, timeout=30,
-                   env={**os.environ, "SOTC_CP_THREADS": "1"})
+                   env={**{k:v for k,v in os.environ.items() if k!="BB_DRAW_PIPE"}, "SOTC_CP_THREADS": "1"})

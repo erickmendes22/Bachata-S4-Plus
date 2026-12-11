@@ -32,6 +32,7 @@ source = r"""
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include "common/bachata_title_ids.h"
 using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 using VAddr = std::uintptr_t;
@@ -70,9 +71,11 @@ struct Liverpool {
 };
 @HELPER@
 int main() {
-    for (auto serial : {"CUSA08809", "CUSA08034", "CUSA00785", "CUSA00552", "OTHER"}) {
+    for (auto serial : {"CUSA08809", "CUSA08034", "CUSA02299", "CUSA18723", "CUSA00093",
+                        "CUSA00785", "CUSA00552", "OTHER"}) {
         Common::ElfInfo::Instance().serial = serial;
-        const bool sotc = std::string_view(serial) == "CUSA08809" || std::string_view(serial) == "CUSA08034";
+        const bool sotc = std::string_view(serial) == "CUSA08809" || std::string_view(serial) == "CUSA08034" ||
+                          std::string_view(serial) == "CUSA02299" || std::string_view(serial) == "CUSA18723";
         Renderer renderer;
         Liverpool cp{&renderer};
         u64 label = 0;
@@ -96,6 +99,6 @@ with TemporaryDirectory() as directory:
     src = Path(directory) / "fence.cpp"
     binary = Path(directory) / "fence"
     src.write_text(source)
-    subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(binary)], check=True)
+    subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(args.source / "src"), str(src), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-print("SotC EOP/EOS publication ordering and title isolation passed")
+print("SotC and retail EOP/EOS publication ordering and title isolation passed")
