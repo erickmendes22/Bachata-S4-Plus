@@ -21,6 +21,15 @@ def main():
     assert "return memory->NameVirtualRange(std::bit_cast<VAddr>(addr), len, name);" in kernel
     assert "return ORBIS_KERNEL_ERROR_ENOMEM;" in function(memory, "s32 MemoryManager::NameVirtualRange(")
     assert "case IR::Attribute::OffChipLdsBase:" in function(get_set, "Id EmitGetAttributeU32(")
+    code = (src / "shader_recompiler/frontend/translate/export.cpp").read_text()
+    export = function(code, "void Translator::EmitExport(")
+    assert export.index("HwStage::Local && IR::IsPosition(attrib)") < export.index("IR::ExportPosition(")
+    code = (src / "shader_recompiler/backend/spirv/spirv_emit_context.cpp").read_text()
+    output = function(code, "void EmitContext::DefineOutputs(")
+    local = function(output, "if (hw_stage == Shader::HwStage::Local)")
+    assert 'Name(output_attr_array, "out_attrs");' in local and 'DefineVertexBlock();' not in local
+    code = (src / "video_core/renderer_vulkan/vk_platform.cpp").read_text()
+    assert code.index('setenv("MESA_LOG", "file,android", 0)') < code.index('custom_loader = open_custom()')
     assert "!ambiguous" in function(hull, "void TessellationPreprocess(")
     assert 'ShaderBinaryVersion = 345u;' in (
         src / "video_core/renderer_vulkan/vk_pipeline_serialization.cpp").read_text()

@@ -13,7 +13,10 @@ def apply(root: Path) -> None:
         path.write_text(content.replace(old, new))
 
     titles = "common/bachata_title_ids.h"
-    replace(titles, "constexpr bool IsDriveclub", """constexpr bool IsSpiderMan(std::string_view serial) {
+    replace(titles, "constexpr bool IsDriveclub", """constexpr bool IsEldenRing(std::string_view serial) {
+    return serial == "CUSA18723" || serial == "CUSA28527" || serial == "CUSA28863";
+}
+constexpr bool IsSpiderMan(std::string_view serial) {
     return serial == "CUSA02299" || serial == "CUSA02999" || serial == "CUSA11993" ||
            serial == "CUSA11994" || serial == "CUSA11995";
 }
@@ -143,6 +146,42 @@ static bool IsSharpSource""")
         // The Vulkan tessellation stages exchange attributes as stage IO.
         return ctx.u32_zero_value;
     case IR::Attribute::PackedHullInvocationInfo: {""")
+
+    exports = "shader_recompiler/frontend/translate/export.cpp"
+    replace(exports, """    const IR::Attribute attrib{inst.control.exp.target};
+    if (IR::IsMrt(attrib)) {""", """    const IR::Attribute attrib{inst.control.exp.target};
+    // GCN's local shader supplies the hull stage via LDS. Its control-point
+    // outputs are lowered by RingAccessElimination, not raster exports.
+    if (info.hw_stage == HwStage::Local && IR::IsPosition(attrib)) {
+        return;
+    }
+    if (IR::IsMrt(attrib)) {""")
+    context = "shader_recompiler/backend/spirv/spirv_emit_context.cpp"
+    replace(context, """    case SwStage::Vertex: {
+        DefineVertexBlock();
+        if (hw_stage == Shader::HwStage::Local) {""", """    case SwStage::Vertex: {
+        if (hw_stage == Shader::HwStage::Local) {""")
+    replace(context, """                Name(output_attr_array, "out_attrs");
+            }
+        } else {
+            const bool needs_clip_distance_emulation =""", """                Name(output_attr_array, "out_attrs");
+            }
+        } else {
+            DefineVertexBlock();
+            const bool needs_clip_distance_emulation =""")
+
+    platform = "video_core/renderer_vulkan/vk_platform.cpp"
+    replace(platform, '#include "common/assert.h"',
+            '#include "common/assert.h"\n#include "common/bachata_title_ids.h"\n'
+            '#include "common/elf_info.h"')
+    replace(platform, """        if (custom_requested) {
+            if (has_dir && has_name && has_tmp) {""", """        if (custom_requested) {
+            if (has_dir && has_name && has_tmp) {
+                if (BachataCompat::IsEldenRing(Common::ElfInfo::Instance().GameSerial())) {
+                    // Keep the driver's compiler error in the existing stderr
+                    // capture as well as Android logcat, before loading Mesa.
+                    setenv("MESA_LOG", "file,android", 0);
+                }""")
 
     hull = "shader_recompiler/ir/passes/hull_shader_transform.cpp"
     replace(hull, '#include "common/assert.h"',
