@@ -239,6 +239,7 @@ struct TextureCache {
  ImageId ExpandImage(const ImageInfo&,ImageId){std::abort();}
  @FREE@
  Image&GetImage(ImageId id){TouchImage(slot_images[id]);return slot_images[id];}
+ void UpdateImageWatchers(Image&,VAddr,u64,bool);
  void TrackImage(ImageId);void UntrackImage(ImageId);void TouchImage(const Image&);
  void TrackImageHead(ImageId);void TrackImageTail(ImageId);void UntrackImageHead(ImageId);void UntrackImageTail(ImageId);
  void MarkAsMaybeDirty(ImageId,Image&);void RefreshImage(Image&);void InvalidateMemory(VAddr,size_t);void InvalidateMemoryFromGPU(VAddr,size_t);
@@ -530,6 +531,7 @@ def make_program(src: Path) -> str:
         "void TextureCache::RegisterImage(", "void TextureCache::UnregisterImage(",
         "std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(",
         "void TextureCache::DeleteImage(", "void TextureCache::TouchImage(",
+        "void TextureCache::UpdateImageWatchers(",
         "void TextureCache::TrackImage(", "void TextureCache::UntrackImage(",
         "void TextureCache::TrackImageHead(", "void TextureCache::TrackImageTail(",
         "void TextureCache::UntrackImageHead(", "void TextureCache::UntrackImageTail(",

@@ -103,6 +103,8 @@ def main() -> None:
             apply_order_prepared_sharps(args.source.resolve())
             from port_unified_profiles import apply as apply_unified_profiles
             apply_unified_profiles(args.source.resolve())
+            from port_full_retail_runtime import apply as apply_full_retail_runtime
+            apply_full_retail_runtime(args.source.resolve())
             from reconcile_cmake import reconcile
             source_registry=reconcile(args.source.resolve())
             print("REAL_SHADPS4_0181_CMAKE_REGISTRY_RECONCILED",source_registry["changedGroups"])

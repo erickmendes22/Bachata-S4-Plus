@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Daedalus owned PM4 checkpoints and immutable program templates.
+// Speculation reads locked physical backing only; live CP is authoritative.
+struct PipelineCache::RetailPreparation {
+    struct Known {
+        Shader::Info info;
+        Shader::StageSpecialization spec;
+        Shader::RuntimeInfo live_runtime;
+        Shader::Backend::Bindings live_start;
+        vk::ShaderModule module{};
+        size_t permutation{};
+        std::vector<u32> fetch_code;
+    };
+    std::mutex mutex;
+    std::unordered_map<VAddr, std::shared_ptr<const Known>> known;
+    BachataPreparedSharps::Worker workers{4};
+    BachataPreparedSharps::Worker scanner{1};
+    u64 attempts{}, accepted{}, rejected{};
+};
+struct PipelineCache::PreparedDraw {
+    struct Stage {
+        std::shared_ptr<const RetailPreparation::Known> known;
+        std::vector<u32> flat;
+        std::vector<AmdGpu::Buffer> vertices;
+        u64 generation{};
+    };
+    std::array<Stage, MaxShaderStages> stages;
+};
+struct PipelineCache::PreparationBatch {
+    std::mutex mutex;
+    std::unordered_map<size_t,std::shared_ptr<const PreparedDraw>> ready;
+    std::atomic<size_t> consumed{};
+    std::vector<u32> words;
+};
+namespace {
+bool RetailReadVertex(const Shader::Info& info,const Shader::Gcn::VertexAttribute& attr,AmdGpu::Buffer& out) {
+    const auto ud=info.user_data;
+    if(attr.sgpr_base==Shader::IR::NumScalarRegs) {
+        if(size_t(attr.dword_offset)+sizeof(out)/4>ud.size()) return false;
+        std::memcpy(&out,ud.data()+attr.dword_offset,sizeof(out));
+    } else {
+        if(size_t(attr.sgpr_base)+2>ud.size()) return false;
+        u64 ptr{};
+        std::memcpy(&ptr,ud.data()+attr.sgpr_base,sizeof(ptr));
+        ptr &= 0xFFFFFFFFFFFFULL;
+        if(!ptr || !Core::Memory::Instance()->TryReadBacking(ptr+u64(attr.dword_offset)*4,&out,sizeof(out))) return false;
+    }
+    out.base_address+=attr.inst_offset;
+    if(attr.data_format) {out.data_format=attr.data_format;out.num_format=attr.num_format;}
+    return true;
+}
+bool RetailFetchMatches(const Shader::Info& info,std::span<const u32> code,bool live_read=false) {
+    if(!info.has_fetch_shader) return code.empty();
+    if(code.empty() || size_t(info.fetch_shader_sgpr_base)+2>info.user_data.size()) return false;
+    VAddr address{};
+    std::memcpy(&address,info.user_data.data()+info.fetch_shader_sgpr_base,sizeof(address));
+    std::vector<u32> live(code.size());
+    return Core::Memory::Instance()->TryReadBacking(address,live.data(),live.size()*4) &&
+           std::ranges::equal(live,code) && (!live_read ||
+           std::memcmp(reinterpret_cast<const void*>(address),code.data(),code.size_bytes())==0);
+}
+bool RetailSafeSpecialization(const Shader::Info& info) {
+    for(const auto& r:info.buffers)
+        if(r.GetSharp(info).num_format==u32(AmdGpu::NumberFormat::SnormNz)) return false;
+    for(const auto& r:info.images)
+        if(r.GetSharp(info).num_format==u32(AmdGpu::NumberFormat::SnormNz)) return false;
+    for(const auto& r:info.fmasks)
+        if(r.GetSharp(info).num_format==u32(AmdGpu::NumberFormat::SnormNz)) return false;
+    return true;
+}
+bool RetailPrepTitle() {return BachataCompat::SpiderMan() || BachataCompat::EldenRing();}
+}
+void PipelineCache::RememberRetailStage(const Shader::ShaderParams& params,
+        const Shader::Info& info,const Shader::StageSpecialization& live,
+        const Shader::StageSpecialization& stored,vk::ShaderModule module,size_t perm) {
+    if(!retail_preparation || !module || !info.sharp_tables.empty() ||
+        (info.sw_stage!=SwStage::Vertex && info.sw_stage!=SwStage::Fragment) ||
+        info.srt_info.flattened_bufsize_dw>4096 ||
+        (stored.buffers.empty() && stored.images.empty() && stored.fmasks.empty() && stored.samplers.empty())) return;
+    auto& prep=*retail_preparation;
+    std::scoped_lock lock{prep.mutex};
+    const auto it=prep.known.find(params.Base());
+    if(it!=prep.known.end() && it->second->module==module && it->second->permutation==perm &&
+       it->second->info.pgm_hash==params.hash && it->second->live_runtime==live.runtime_info &&
+       it->second->live_start==live.start && it->second->fetch_code==live.fetch_shader_data.captured_code) return;
+    auto k=std::make_shared<RetailPreparation::Known>();
+    k->info=info;
+    k->info.user_data={};k->info.params.reset();k->info.pgm_base=params.Base();
+    k->info.flattened_ud_buf.clear();k->info.srt_guest_sources.clear();
+    k->spec=stored;k->spec.info=&k->info;
+    k->live_runtime=live.runtime_info;k->live_start=live.start;
+    k->spec.fetch_shader_data=live.fetch_shader_data;
+    k->module=module;k->permutation=perm;
+    if(info.has_fetch_shader) {
+        k->fetch_code=live.fetch_shader_data.captured_code;
+        if(k->fetch_code.empty() || k->fetch_code.size()>1024) return;
+    }
+    if(prep.known.size()>=4096 && it==prep.known.end()) prep.known.clear();
+    prep.known[params.Base()]=std::move(k);
+}
+std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSubmission(
+        std::span<const u32> words,const AmdGpu::Regs& regs) {
+    if(!RetailPrepTitle() || EmulatorSettings.IsShaderCollect() || words.size()<32 || words.size()>262144) return {};
+    if(!retail_preparation) {
+        retail_preparation=std::make_unique<RetailPreparation>();
+        LOG_INFO(Render_Vulkan,"BACHATA_RETAIL_PREPARATION workers=4 scanner=1 safe_backing=true");
+    }
+    auto batch=std::make_shared<PreparationBatch>();
+    batch->words.assign(words.begin(),words.end());
+    auto baseline=std::make_shared<AmdGpu::Regs>(regs);
+    auto* prep=retail_preparation.get();
+    if(!prep->scanner.TrySubmit([this,prep,batch,baseline] {
+        try {
+            auto state=std::make_shared<AmdGpu::Regs>(*baseline);
+            size_t first=0,pos=0,draws=0;
+            u64 checksum=0;
+            auto submit=[&](size_t end) {
+                if(!draws || end<=first || batch->consumed.load(std::memory_order_acquire)>=end) return;
+                auto begin_state=std::make_shared<AmdGpu::Regs>(*state);
+                prep->workers.TrySubmit([this,prep,batch,begin_state,first,end] {
+                    try {
+                        auto& r=*begin_state;
+                        u64 unused=0;
+                        for(size_t p=first;p<end;) {
+                            if(batch->consumed.load(std::memory_order_acquire)>=end) break;
+                            auto packet=AmdGpu::ReadPm4Packet(std::span<const u32>(batch->words).subspan(p,end-p));
+                            if(packet.empty() || !AmdGpu::ApplyGraphicsRegisterPacket<false>(r,packet,unused)) break;
+                            const auto* h=reinterpret_cast<const AmdGpu::PM4Header*>(packet.data());
+                            using Op=AmdGpu::PM4ItOpcode;
+                            const bool direct=h->type==3 && (h->type3.opcode==Op::DrawIndex2 ||
+                                h->type3.opcode==Op::DrawIndexOffset2 || h->type3.opcode==Op::DrawIndexAuto);
+                            if(direct && p>=batch->consumed.load(std::memory_order_acquire) &&
+                                r.stage_enable.raw==AmdGpu::ShaderStageEnable::VgtStages::Vs) {
+                                auto draw=std::make_shared<PreparedDraw>();
+                                for(auto hw:{HwStage::Fragment,HwStage::Vertex}) {
+                                    const auto sw=hw==HwStage::Fragment?SwStage::Fragment:SwStage::Vertex;
+                                    const auto* pgm=r.ProgramForStage(u32(hw));
+                                    if(!pgm || !pgm->Address<u32*>()) continue;
+                                    const auto base=pgm->Address<VAddr>();
+                                    std::shared_ptr<const RetailPreparation::Known> k;
+                                    {
+                                        std::scoped_lock lk{prep->mutex};
+                                        auto it=prep->known.find(base);
+                                        if(it!=prep->known.end()) k=it->second;
+                                    }
+                                    if(!k || k->info.hw_stage!=hw || k->info.sw_stage!=sw) continue;
+                                    auto info=k->info;
+                                    info.pgm_base=base;info.user_data=pgm->user_data;
+                                    auto* mem=Core::Memory::Instance();
+                                    const u64 gen=mem->MappingGeneration();
+                                    if(gen&1) continue;
+                                    Shader::SpeculativeSrtScope safe;
+                                    info.RefreshFlatBuf();
+                                    if(safe.Failed() || !RetailFetchMatches(info,k->fetch_code) || !RetailSafeSpecialization(info)) continue;
+                                    std::vector<AmdGpu::Buffer> vertex;
+                                    bool ok=true;
+                                    for(const auto& attr:k->spec.fetch_shader_data.attributes) {
+                                        AmdGpu::Buffer b{};
+                                        if(!RetailReadVertex(info,attr,b)) {ok=false;break;}
+                                        vertex.push_back(b);
+                                    }
+                                    if(!ok) continue;
+                                    const Shader::StageSpecialization spec(info,k->live_runtime,
+                                        profile,k->live_start,&k->spec.fetch_shader_data,vertex);
+                                    if(!k->spec.Matches(spec,true) || gen!=mem->MappingGeneration()) continue;
+                                    draw->stages[u32(sw)]={std::move(k),std::move(info.flattened_ud_buf),std::move(vertex),gen};
+                                }
+                                if(std::ranges::any_of(draw->stages,[](const auto& s){return bool(s.known);})) {
+                                    std::scoped_lock lk{batch->mutex};
+                                    if(p>=batch->consumed.load(std::memory_order_acquire) && batch->ready.size()<256)
+                                        batch->ready.emplace(p,std::move(draw));
+                                }
+                            }
+                            p+=packet.size();
+                        }
+                    } catch(...) {}
+                });
+            };
+            auto scan=std::make_unique<AmdGpu::Regs>(*baseline);
+            for(;pos<batch->words.size();) {
+                if(batch->consumed.load(std::memory_order_acquire)>=batch->words.size()) break;
+                const auto packet=AmdGpu::ReadPm4Packet(std::span<const u32>(batch->words).subspan(pos));
+                if(packet.empty()) break;
+                const auto* h=reinterpret_cast<const AmdGpu::PM4Header*>(packet.data());
+                using Op=AmdGpu::PM4ItOpcode;
+                if(h->type==3 && h->type3.opcode==Op::IndirectBuffer) break;
+                if(!AmdGpu::ApplyGraphicsRegisterPacket<false>(*scan,packet,checksum)) break;
+                if(h->type==3 && (h->type3.opcode==Op::DrawIndex2 || h->type3.opcode==Op::DrawIndexOffset2 ||
+                    h->type3.opcode==Op::DrawIndexAuto)) ++draws;
+                pos+=packet.size();
+                if(draws>=24) {submit(pos);*state=*scan;first=pos;draws=0;}
+            }
+            submit(pos);
+        } catch(...) {}
+    })) return {};
+    return batch;
+}
+void PipelineCache::ActivateRetailDraw(const std::shared_ptr<PreparationBatch>& batch,size_t offset) {
+    active_retail_draw.reset();
+    if(!batch) return;
+    batch->consumed.store(offset+1,std::memory_order_release);
+    std::scoped_lock lk{batch->mutex};
+    if(auto it=batch->ready.find(offset);it!=batch->ready.end()) active_retail_draw=it->second;
+    for(auto it=batch->ready.begin();it!=batch->ready.end();) {
+        if(it->first<=offset) it=batch->ready.erase(it);else ++it;
+    }
+}
+void PipelineCache::ClearRetailDraw() {active_retail_draw.reset();}
+void PipelineCache::FinishRetailSubmission(const std::shared_ptr<PreparationBatch>& batch) {
+    if(!batch) return;
+    batch->consumed.store(batch->words.size(),std::memory_order_release);
+    std::scoped_lock lk{batch->mutex};
+    batch->ready.clear();
+}
+bool PipelineCache::TryRetailStage(const Shader::ShaderParams& params,const Shader::Info& info,
+        const Shader::RuntimeInfo& runtime,const Shader::Backend::Bindings& start,
+        const Program::Module& module,size_t perm) {
+    if(!active_retail_draw || !retail_preparation ||
+       (info.sw_stage!=SwStage::Vertex && info.sw_stage!=SwStage::Fragment)) return false;
+    const auto& stage=active_retail_draw->stages[u32(info.sw_stage)];
+    auto& prep=*retail_preparation;
+    ++prep.attempts;
+    const bool match=[&] {
+        if(!stage.known || !module.module || module.module!=stage.known->module ||
+           stage.known->permutation!=perm || stage.known->info.pgm_hash!=params.hash ||
+           stage.known->info.pgm_base!=params.Base() ||
+           stage.known->info.hw_stage!=info.hw_stage || stage.known->info.sw_stage!=info.sw_stage ||
+           stage.known->live_runtime!=runtime || stage.known->live_start!=start ||
+           stage.flat!=info.flattened_ud_buf ||
+           stage.generation!=Core::Memory::Instance()->MappingGeneration() ||
+           !RetailFetchMatches(info,stage.known->fetch_code,true)) return false;
+        const auto& attrs=stage.known->spec.fetch_shader_data.attributes;
+        if(attrs.size()!=stage.vertices.size()) return false;
+        for(size_t i=0;i<attrs.size();++i)
+            if(!(attrs[i].GetSharp(info)==stage.vertices[i])) return false;
+        return stage.generation==Core::Memory::Instance()->MappingGeneration();
+    }();
+    if(match) ++prep.accepted;else ++prep.rejected;
+    if(prep.attempts%16384==0) LOG_INFO(Render_Vulkan,
+        "BACHATA_RETAIL_PREPARATION attempts={} accepted={} rejected={}",
+        prep.attempts,prep.accepted,prep.rejected);
+    return match;
+}

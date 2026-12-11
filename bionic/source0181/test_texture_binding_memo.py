@@ -189,9 +189,9 @@ int main(int argc,char** argv){
     const auto selected_serial=Common::ElfInfo::Instance().serial;
     const char* override_value=std::getenv("BACHATA_ORDER_TEXTURE_MEMO");
     const bool configured=!override_value||std::atoi(override_value)!=0;
-    for(const char* serial:{"CUSA00000","CUSA00785","CUSA08809","CUSA00785"}){
+    for(const char* serial:{"CUSA00000","CUSA00785","CUSA08809","CUSA18723","CUSA02999","CUSA00785"}){
         Common::ElfInfo::Instance().serial=serial;
-        assert(cache.BindingMemoEnabled()==(configured&&std::string(serial)=="CUSA00785"));
+        assert(cache.BindingMemoEnabled()==(configured&&(std::string(serial)=="CUSA00785"||BachataCompat::IsEldenRing(serial)||BachataCompat::IsSpiderMan(serial))));
     }
     Common::ElfInfo::Instance().serial=selected_serial;
     BufferCache buffers{cache};Shader::ImageResource res;auto t=sharp(0x10000);
@@ -347,7 +347,7 @@ def run(root):
     with tempfile.TemporaryDirectory(prefix='order-texture-memo-') as temp:
         temp=Path(temp);source=temp/'test.cpp';source.write_text(code);binary=temp/'test'
         subprocess.run(['c++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-pthread',
-                        '-include',str((root/'src/video_core/texture_cache/image_page_owners.h').resolve()), str(source),'-o',str(binary)],check=True)
+                        '-include',str((root/'src/common/bachata_title_ids.h').resolve()), '-include',str((root/'src/video_core/texture_cache/image_page_owners.h').resolve()), str(source),'-o',str(binary)],check=True)
         environment=dict(os.environ);environment.pop('BACHATA_ORDER_TEXTURE_MEMO',None)
         subprocess.run([str(binary)],check=True,env=environment)
         subprocess.run([str(binary),'CUSA08809'],check=True,env=environment)

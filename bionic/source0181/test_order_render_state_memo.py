@@ -149,6 +149,10 @@ struct TextureCache {
     bool HasLiveMeta(VAddr a)const{return surface_metadata.TypeAt(a).has_value();}
     bool IsLiveImage(ImageId id,u64 uid)const{return id&&slot_images.IsAllocated(id)&&
         slot_images[id].image_uid==uid&&True(slot_images[id].flags&ImageFlagBits::Registered);}
+    struct OwnerLedger { template<class F> void Sync(u64,VAddr,VAddr,F) { assert(false); } };
+    struct Registry { OwnerLedger page_owners; };
+    Registry* elden_registry{};
+    void UpdateImageWatchers(Image&,VAddr,u64,bool);
     void TrackImage(ImageId);
     void TrackImageHead(ImageId);void TrackImageTail(ImageId);
     void UntrackImage(ImageId id){slot_images[id].track_addr=slot_images[id].track_addr_end=0;}
@@ -409,7 +413,7 @@ def program(source: Path) -> str:
     cache = cache.replace("@UPDATE_IMAGE@", block(th, "    void UpdateImage("))
     cache = cache.replace("@META_METHODS@", "\n".join(block(th, f) for f in ("    bool IsMetaCleared(", "    bool TouchMeta(")))
     methods = "\n".join(block(tc, f) for f in (
-        "bool TextureCache::CheckRenderStateImages(", "void TextureCache::TrackImage(",
+        "bool TextureCache::CheckRenderStateImages(", "void TextureCache::UpdateImageWatchers(", "void TextureCache::TrackImage(",
         "void TextureCache::TrackImageHead(", "void TextureCache::TrackImageTail(",
         "void TextureCache::TouchImage(", "void TextureCache::RegisterMeta(",
         "void TextureCache::UnregisterMeta(", "ImageView& TextureCache::FindRenderTarget(",
