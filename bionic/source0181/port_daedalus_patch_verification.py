@@ -57,7 +57,6 @@ def apply(root: Path) -> None:
         def.executable_digest = it->attribute("ExecutableSha256").value();''', count=2)
     edit(cpp, '            def.require_verified_executable = it->attribute("RequireVerifiedExecutable").as_bool(false);\n        def.executable_digest',
          '            def.require_verified_executable = it->attribute("RequireVerifiedExecutable").as_bool(false);\n            def.executable_digest')
-    edit(cpp, 'return reject("select one TLOU internal resolution");', 'return reject("select one internal resolution");')
     edit(cpp, "    if (!g_eboot_address || !g_eboot_image_size ||",
          """    const bool verified_executable = !def.executable_digest.empty();
     if (verified_executable && g_eboot_digest != def.executable_digest)

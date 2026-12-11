@@ -36,7 +36,7 @@ def has_translation_srt_callback(source: str) -> bool:
 
     body = scope(source, source.find('vk::ShaderModule PipelineCache::CompileModule('))
     callback = re.search(
-        r'Shader::TranslateProgram\s*\(\s*code\s*,\s*pools\s*,\s*info\s*,'
+        r'Shader::TranslateProgram\s*\(\s*(?:code|translated_code)\s*,\s*pools\s*,\s*info\s*,'
         r'\s*runtime_info\s*,\s*profile\s*,\s*\[[^\]]*\]\s*\{', body)
     if not callback:
         return False
@@ -244,7 +244,7 @@ def audit(root: Path) -> None:
             "texture_cache.ResolveCMaskOwner(device_addr)"),
         "src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp": (
             "std::vector<u32> portable_code(", "if (!walker_func) {",
-            "ShaderMetaVersion = 222u;",
+            "ShaderMetaVersion = 223u;",
             "if (!info.Deserialize(ar) || !effective_info.Deserialize(ar)) return false;",
             "perm_hash_ar != HashCombine(info.pgm_hash, perm_idx)",
             "effective_info.hw_stage != info.hw_stage", "effective_info.sw_stage != info.sw_stage"),

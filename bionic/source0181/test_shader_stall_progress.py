@@ -14,6 +14,7 @@ def without_includes(source):
 
 def phase_test(root):
     helper = without_includes((root / "common/bachata_progress.h").read_text())
+    bc6_keys = without_includes((root / "shader_recompiler/spider_man_bc6.h").read_text())
     cache = (root / "video_core/renderer_vulkan/vk_pipeline_cache.cpp").read_text()
     compile_module = function(cache, "vk::ShaderModule PipelineCache::CompileModule(")
     assert has_translation_srt_callback(cache)
@@ -54,7 +55,7 @@ def phase_test(root):
 #include <utility>
 #include <vector>
 using u32=uint32_t;using u64=uint64_t;
-'''+helper+r'''
+'''+helper+bc6_keys+r'''
 struct Event {std::string phase,event;u64 hash;};
 std::vector<Event> events;std::vector<std::string> calls;
 template<class...Args>void Log(const char* format,Args&&... args){
@@ -97,6 +98,10 @@ struct Debug {template<class...Args>void CollectShader(Args&&...){};}DebugState;
 namespace AmdGpu {bool BachataOrderNoMsaa(){return false;}}
 namespace Vulkan {
 using Shader::SwStage;
+bool IsSpiderManBc6Encoder(std::span<const u32>) { return false; }
+std::vector<u32> TuneSpiderManBc6(std::span<const u32>) {
+    throw std::logic_error("unexpected BC6 specialization in the phase fixture");
+}
 struct Scheduler {
     u64 CurrentTick()const{return 17;}u64 RecordedSubmitTick()const{return 16;}
     Scheduler* GetWorkSemaphore(){return this;}u64 KnownGpuTick()const{return 15;}

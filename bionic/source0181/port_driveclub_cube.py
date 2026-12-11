@@ -142,9 +142,9 @@ void Rasterizer::BindBuffers(""")
             } else if ((binding.force_general || binding.is_target) && !image.info.props.is_depth) {""")
     edit(raster, """    fixed_function_reads.clear();
     bound_images.clear();""",
-         """    if (driveclub_cube) {
+         """    fixed_function_reads.clear();
+    bound_images.clear();
+    if (driveclub_cube) {
         runtime.GetStagingPool().FreeDeferred(driveclub_cube->staging);
         driveclub_cube.reset();
-    }
-    fixed_function_reads.clear();
-    bound_images.clear();""")
+    }""")
