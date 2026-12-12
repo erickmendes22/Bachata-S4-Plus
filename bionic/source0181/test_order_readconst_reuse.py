@@ -645,7 +645,8 @@ def main() -> None:
     bound = bound[:ring_guard] + "else " + bound[ring_fallback:]
     bound = bound.replace("                buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);",
                           "                return 0;")
-    bound += "                return size;\n            }\n"
+    # The production diagnostic uses this value after the extracted scope.
+    bound += "                static_cast<void>(declared);\n                return size;\n            }\n"
     assert "readconst || shadow || order_readconst" in bound
     assert "if (size <= VideoCore::BufferCache::ReadConstStreamThreshold() ||" in selection
     assert "!buffer_cache.IsRegionGpuModified" in selection
