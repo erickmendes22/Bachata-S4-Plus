@@ -313,7 +313,20 @@ unsigned FinalizeCases(){
      fex_libc_cxa_finalize(nullptr);assert((order==std::vector<int>{3,2,1}));
      fex_libc_cxa_finalize(nullptr);assert(order.size()==3&&AtexitEntries.empty());++cases;}
     // Actual registration binds both runtime namespaces to the same owner.
+    Common::ElfInfo game;
+    auto* previous=Common::Singleton<Common::ElfInfo>::pointer;
+    Common::Singleton<Common::ElfInfo>::pointer=&game;
+    for(const auto* serial:{"CUSA00093","CUSA02299","CUSA18723","CUSA00552","OTHER"}){
+        game.serial=serial;
+        Core::Linker probe;
+        RegisterFexLibcCxaAliases(&probe.m_hle_symbols);
+        const auto* entry=probe.m_hle_symbols.FindSymbol(
+            Symbol("kbw4UHHSYy0",Core::Loader::SymbolType::Function,"libkernel",1,"libkernel"));
+        if(game.serial=="CUSA00552" || game.serial=="OTHER")assert(!entry);
+        else assert(entry && entry->virtual_address==reinterpret_cast<u64>(&fex_libc_cxa_finalize));
+    }
     Core::Linker cp;RegisterFexLibcCxaAliases(&cp.m_hle_symbols);
+    Common::Singleton<Common::ElfInfo>::pointer=previous;
     for(const auto* name:{Internal,"libc"}){
         auto* importer=cp.m_modules.emplace_back(Import("H2e8t5ScQGc",name,name)).get();
         cp.m_modules.push_back(Export("H2e8t5ScQGc"));Core::Loader::SymbolRecord r{};
@@ -359,6 +372,9 @@ def program(source, generic):
     base = base.replace("    size_t GetSize()const", "    void AddSymbol(const SymbolResolver& s,u64 address){Add(s,{s.name,\"\",address,{},false});}\n    size_t GetSize()const", 1)
     base = base.replace("    std::mutex mutex;", "    struct GuestExecutionFailure {int Stage{};std::string Error;};\n    using GuestFunctionResult=std::variant<u64,GuestExecutionFailure>;\n    GuestFunctionResult RunGuestFunction(VAddr,std::span<const u64>,VAddr);\n    std::mutex mutex;", 1)
     src = source / "src"
+    base = base.replace("struct ElfInfo{", "struct ElfInfo{\n    static ElfInfo& Instance(){return *Singleton<ElfInfo>::Instance();}")
+    titles = (src / "common/bachata_title_ids.h").read_text()
+    base += "\n" + titles[titles.index("namespace BachataCompat {"):]
     libs = (src / "core/libraries/libs.h").read_text()
     lib_obj = libs[libs.index("#define LIB_OBJ("):libs.index("\nnamespace Libraries {")]
     io_h = (src / "core/libraries/libc_internal/libc_internal_io.h").read_text()
