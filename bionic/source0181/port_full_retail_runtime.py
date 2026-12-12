@@ -102,26 +102,13 @@ using SrtWalkerCode = const u32*;''')
 }
 void PipelineCache::SaveDriverCache() {''')
     p='video_core/texture_cache/texture_cache.cpp'
-    edit(p,'''    return configured && Common::ElfInfo::Instance().GameSerial() == "CUSA00785";''','''    const auto serial=Common::ElfInfo::Instance().GameSerial();
-    return configured && (serial=="CUSA00785" || BachataCompat::IsEldenRing(serial) ||
-                          BachataCompat::IsSpiderMan(serial));''')
-    edit(p,'''    if(entries.empty() || generation!=RegistryGeneration()) return false;
-    std::scoped_lock lock{mutex};
-    if(generation!=RegistryGeneration()) return false;''','''    if(entries.empty()) return false;
-    std::scoped_lock lock{mutex};
-    const u64 current=RegistryGeneration();
-    if(generation!=current && (remember || !elden_registry)) return false;''')
-    edit(p,'''        const auto& range=entry.view_info.range;
-        if(!range.extent.levels''','''        const u64 epoch=elden_registry?elden_registry->epochs.Get(
-            image.info.guest_address,image.info.guest_size,current):current;
-        if(remember) entry.regional_epoch=epoch;
-        else if(entry.regional_epoch!=epoch) return false;
-        const auto& range=entry.view_info.range;
-        if(!range.extent.levels''')
-    edit('video_core/texture_cache/texture_cache.h','        ViewMemo memo{};\n    };\n    bool CheckOrderSampledSet','        ViewMemo memo{};\n        u64 regional_epoch{};\n    };\n    bool CheckOrderSampledSet')
+    # Elden resolves bindings through its regional exact-image registry. Only
+    # the decoded T# is cached in the rasterizer, as in the Android Port.
+    edit(p,'''    return configured && Common::ElfInfo::Instance().GameSerial() == "CUSA00785";''',
+         '''    const auto serial=Common::ElfInfo::Instance().GameSerial();
+    return configured && (serial=="CUSA00785" || BachataCompat::IsSpiderMan(serial));''')
     p='video_core/renderer_vulkan/vk_rasterizer.cpp'
     edit(p,'void Rasterizer::OnSubmit() {','void Rasterizer::OnSubmit() {\n    pipeline_cache.CheckpointDriverCache();')
-    edit(p,'       order_set->generation==texture_cache.RegistryGeneration() &&','       (BachataCompat::EldenRing() || order_set->generation==texture_cache.RegistryGeneration()) &&')
     edit('video_core/renderer_vulkan/vk_rasterizer.h','    // Runtime-only caches:','    struct RetailStreamBinding { VAddr address{}; u64 size{},offset{},tick{},draw{},generation{}; };\n    std::array<RetailStreamBinding,16> retail_stream_bindings{};\n    u64 retail_stream_draw{};\n    // Runtime-only caches:')
     edit(p,'bool Rasterizer::BindResources(const Pipeline* pipeline) {','bool Rasterizer::BindResources(const Pipeline* pipeline) {\n    ++retail_stream_draw;')
     edit(p,'''                    std::tie(buffer,offset)=buffer_cache.ObtainBuffer(

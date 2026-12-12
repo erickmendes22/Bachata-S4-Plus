@@ -90,6 +90,19 @@ using u64=std::uint64_t; using s32=std::int32_t;
 namespace Common {
 template<class T> struct Singleton { static T* Instance(){static T value;return &value;} };
 }
+namespace Core::FileSys {
+struct MntPoints {
+    unsigned quality_calls{};
+    bool ApplyDriveclubQualityPatch(std::string_view value, std::string& error) {
+        if (value != "distant_filter") {
+            error = "unknown viewport quality patch";
+            return false;
+        }
+        ++quality_calls;
+        return true;
+    }
+};
+}
 namespace Core {
 struct MemoryManager {
     std::uintptr_t hole_begin{},hole_end{};
@@ -217,6 +230,35 @@ int main(int argc,char** argv) {
         auto bytes=original();const auto before=bytes;
         run(line("400010","01020304","11223344")+line("400020","11121314","zz"),
             managed,true,false,true,"01.02",bytes);assert(bytes==before);
+    }
+    for (bool managed : {false, true}) {
+        for (bool supported_title : {false, true}) {
+            for (bool supported_version : {false, true}) {
+                auto* mount = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+                mount->quality_calls = 0;
+                ResetAppliedXmlFiles();
+                g_game_serial = supported_title ? "CUSA00093" : "CUSA00785";
+                version = supported_version ? "01.28" : "01.00";
+                std::ofstream f(xml);
+                f << "<Patch>" << metadata("Distant filter",
+                    "<Line Type=\"driveclub_viewport_quality\" Value=\"distant_filter\"/>",
+                    !managed, false, "01.28") << "</Patch>";
+                f.close();
+                auto defs = EnumeratePatchDefinitions(xml);
+                assert(defs[0].lines[0].type == PatchLineType::DriveclubViewportQuality);
+                assert(defs[0].lines[0].value == "distant_filter");
+                if (managed) {
+                    auto outcome = ApplyManagedPatches(xml, {defs[0].id});
+                    assert(!outcome.records.empty());
+                    assert((outcome.records.back().status == PatchApplyStatus::Applied) ==
+                           (supported_title && supported_version));
+                } else {
+                    ApplyLegacyPatchesFromXML(xml);
+                }
+                assert(mount->quality_calls == unsigned(supported_title && supported_version));
+                ++cases;
+            }
+        }
     }
     std::cout<<"BACHATA_GUARDED_PATCH_GROUP_PASS cases="<<cases
              <<" real-XML/managed/legacy/preimages/conditions/idempotence/bounds/holes/no-partial-write\n";

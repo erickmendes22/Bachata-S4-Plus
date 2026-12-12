@@ -191,7 +191,7 @@ int main(int argc,char** argv){
     const bool configured=!override_value||std::atoi(override_value)!=0;
     for(const char* serial:{"CUSA00000","CUSA00785","CUSA08809","CUSA18723","CUSA02999","CUSA00785"}){
         Common::ElfInfo::Instance().serial=serial;
-        assert(cache.BindingMemoEnabled()==(configured&&(std::string(serial)=="CUSA00785"||BachataCompat::IsEldenRing(serial)||BachataCompat::IsSpiderMan(serial))));
+        assert(cache.BindingMemoEnabled()==(configured&&(std::string(serial)=="CUSA00785"||BachataCompat::IsSpiderMan(serial))));
     }
     Common::ElfInfo::Instance().serial=selected_serial;
     BufferCache buffers{cache};Shader::ImageResource res;auto t=sharp(0x10000);

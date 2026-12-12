@@ -233,6 +233,34 @@
             <Line Type="bytes" Address="0x00a10e35" Value="488d35d1c3cc00e8cf141d0031c090" OriginalHash="c6960b167f455794"/>
         </PatchList>
     </Metadata>
+    <Metadata Title="Driveclub" Name="Reduce distant shadow casters"
+              Author="DriveClub Recomp Android" PatchVer="1.0" AppVer="01.28"
+              AppElf="eboot.bin" isEnabled="false" Note="Raises the culling threshold for distant static objects, ground and transient shadows in race views.">
+        <PatchList>
+            <Line Type="driveclub_viewport_quality" Value="distant_casters"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Driveclub" Name="Simplify rear-view mirror geometry"
+              Author="DriveClub Recomp Android" PatchVer="1.0" AppVer="01.28"
+              AppElf="eboot.bin" isEnabled="false" Note="Uses a lower level of detail for scenery in the rear-view mirror.">
+        <PatchList>
+            <Line Type="driveclub_viewport_quality" Value="mirror_lod"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Driveclub" Name="Reduce distant shadow filtering"
+              Author="DriveClub Recomp Android" PatchVer="1.0" AppVer="01.28"
+              AppElf="eboot.bin" isEnabled="false" Note="Uses four samples for distant shadow splits and keeps the nearest split unchanged.">
+        <PatchList>
+            <Line Type="driveclub_viewport_quality" Value="distant_filter"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="Driveclub" Name="Reduce shadow-casting spotlights"
+              Author="DriveClub Recomp Android" PatchVer="1.0" AppVer="01.28"
+              AppElf="eboot.bin" isEnabled="false" Note="Cuts the number of shadow-casting spotlights in race views by up to 25%.">
+        <PatchList>
+            <Line Type="driveclub_viewport_quality" Value="local_spots"/>
+        </PatchList>
+    </Metadata>
     <Metadata Title="Driveclub"
               Name="Memory for up to 1440p"
               Note="ENABLE ONLY ONE MEMORY PATCH! Set Additional DMem to 3000 MB"
