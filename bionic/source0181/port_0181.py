@@ -105,6 +105,10 @@ def main() -> None:
             apply_unified_profiles(args.source.resolve())
             from port_full_retail_runtime import apply as apply_full_retail_runtime
             apply_full_retail_runtime(args.source.resolve())
+            from port_elden_constant_ring import apply as apply_elden_constant_ring
+            apply_elden_constant_ring(args.source.resolve())
+            from port_retail_frame_pacing import apply as apply_retail_frame_pacing
+            apply_retail_frame_pacing(args.source.resolve())
             from reconcile_cmake import reconcile
             source_registry=reconcile(args.source.resolve())
             print("REAL_SHADPS4_0181_CMAKE_REGISTRY_RECONCILED",source_registry["changedGroups"])

@@ -84,6 +84,7 @@ struct AccurateTimer {
 };
 }
 #include "common/present_queue_progress.h"
+#include "common/retail_frame_pacing.h"
 @@PACING@@
 namespace ImGui::Core {bool MustKeepDrawing(){return false;}}
 struct Settings {u32 GetVblankFrequency(){return 1000;}} EmulatorSettings;
@@ -735,7 +736,8 @@ def run(source: Path, positive_only=False):
             'core/libraries/videoout/video_out.h':'#pragma once\n','common/elf_info.h':'#pragma once\n',
             'common/types.h':'#pragma once\n','common/assert.h':'#pragma once\n'}
         for path,value in headers.items():(work/path).parent.mkdir(parents=True,exist_ok=True);(work/path).write_text(value)
-        for rel in ['src/core/libraries/videoout/driver.h','src/common/present_queue_progress.h']:
+        for rel in ['src/core/libraries/videoout/driver.h','src/common/present_queue_progress.h',
+                    'src/common/retail_frame_pacing.h']:
             dest=work/rel.removeprefix('src/');dest.parent.mkdir(parents=True,exist_ok=True);dest.write_text((source/rel).read_text())
         header_root=source
         if not(source/'src/core/libraries/videoout/buffer.h').exists():

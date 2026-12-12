@@ -18,6 +18,8 @@ def main():
     kernel = (src / "core/libraries/kernel/memory.cpp").read_text()
     hull = (src / "shader_recompiler/ir/passes/hull_shader_transform.cpp").read_text()
     pipeline = (src / "video_core/renderer_vulkan/vk_pipeline_cache.cpp").read_text()
+    mutex = (src / "core/libraries/kernel/threads/mutex.cpp").read_text()
+    assert 'LIB_FUNCTION("tn3VlD0hG60", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_unlock));' in mutex
     liverpool = (src / "video_core/amdgpu/liverpool.cpp").read_text()
     graphics_commands = function(liverpool, "Liverpool::Task Liverpool::ProcessGraphics(")
     assert "const bool port_registers = BachataCompat::IsRetailPort(" in graphics_commands
@@ -57,8 +59,19 @@ def main():
 
 using VAddr = std::uint64_t;
 using u32 = std::uint32_t;
+using s32 = std::int32_t;
 using std::size_t;
 #define ASSERT assert
+#define PS4_SYSV_ABI
+constexpr int POSIX_EINVAL = 22;
+constexpr int POSIX_EPERM = 1;
+struct PthreadMutex {
+    int calls{};
+    int Unlock() { ++calls; return 0; }
+};
+using PthreadMutexT = PthreadMutex*;
+#define THR_MUTEX_DESTROYED reinterpret_cast<PthreadMutex*>(2)
+@MUTEX_UNLOCK@
 template<class... Args> void Ignore(Args&&...) {}
 #define LOG_INFO(category,...) Ignore(__VA_ARGS__)
 namespace Common {
@@ -141,12 +154,21 @@ int main() {
     assert(!undefined.flags.sharp_source.value && !b.flags.sharp_source.value);
     assert(sharp.dwords[1].TryInst() == &c);
 
-    for (auto serial : {"CUSA02299", "CUSA02999", "CUSA11993"}) {
+    for (auto serial : {"CUSA02299", "CUSA02999", "CUSA11993", "CUSA18723", "CUSA28527"}) {
         assert(NormalizeStages(serial, 0x145) == 0x45);
         assert(NormalizeStages(serial, 0x45) == 0x45);
         assert(NormalizeStages(serial, 0x1ff) == 0x1ff);
     }
     assert(NormalizeStages("CUSA00785", 0x145) == 0x145);
+    assert(NormalizeStages("CUSA00093", 0x145) == 0x145);
+    assert(posix_pthread_mutex_unlock(nullptr) == POSIX_EINVAL);
+    PthreadMutexT handle{};
+    assert(posix_pthread_mutex_unlock(&handle) == POSIX_EPERM);
+    handle = THR_MUTEX_DESTROYED;
+    assert(posix_pthread_mutex_unlock(&handle) == POSIX_EINVAL);
+    PthreadMutex live;
+    handle = &live;
+    assert(posix_pthread_mutex_unlock(&handle) == 0 && live.calls == 1);
     using T = AmdGpu::TessellationType;
     for (unsigned i = 0; i < 9; ++i) {
         assert(Factor(T::Isoline, i).has_value() == (i < 2));
@@ -161,6 +183,7 @@ int main() {
         "UNWRAP": function(discovery, "static IR::Value UnwrapSharpLaneReads("),
         "SOURCE": function(discovery, "static bool IsSharpSource("),
         "MARK": function(discovery, "void MarkReadConstBufferSharpSources("),
+        "MUTEX_UNLOCK": function(mutex, "s32 PS4_SYSV_ABI posix_pthread_mutex_unlock("),
         "STAGES": pipeline[pipeline.index("    auto guest_stages = regs.stage_enable.raw;"):
                            pipeline.index("    switch (guest_stages) {")],
         "FACTOR": function(hull, "auto get_factor_attr ="),

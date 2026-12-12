@@ -127,15 +127,17 @@ static bool IsSharpSource""")
     replace(discovery, "        IR::Inst* source = sharp.dwords[i].TryInst();",
             "        IR::Inst* source = UnwrapSharpLaneReads(sharp.dwords[i]).TryInst();")
 
-    # Native 024/025 recognized the dynamic-HS bit for Spider-Man and kept the
-    # Vulkan control-point path for its regular on-chip tessellation draws.
+    # Both Daedalus ports use the on-chip control-point layout when bit 8
+    # enables dynamic hull shaders.
     cache = "video_core/renderer_vulkan/vk_pipeline_cache.cpp"
     replace(cache, '#include "common/elf_info.h"',
             '#include "common/elf_info.h"\n#include "common/bachata_title_ids.h"')
     replace(cache, "    switch (regs.stage_enable.raw) {", """    auto guest_stages = regs.stage_enable.raw;
-    if (static_cast<u32>(guest_stages) == 0x145 &&
-        BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial())) {
-        guest_stages = AmdGpu::ShaderStageEnable::VgtStages::LsHs;
+    if (static_cast<u32>(guest_stages) == 0x145) {
+        const auto serial = Common::ElfInfo::Instance().GameSerial();
+        if (BachataCompat::IsSpiderMan(serial) || BachataCompat::IsEldenRing(serial)) {
+            guest_stages = AmdGpu::ShaderStageEnable::VgtStages::LsHs;
+        }
     }
     switch (guest_stages) {""")
     replace(cache, 'LOG_WARNING(Render_Vulkan, "unimplemented shader stage {}", (u32)regs.stage_enable.raw);',

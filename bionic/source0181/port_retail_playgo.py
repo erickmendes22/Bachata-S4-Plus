@@ -17,19 +17,25 @@ def apply(root: Path) -> None:
     edit(header, """    bool Open(const std::filesystem::path& filepath);
     bool LoadChunks(const Common::FS::IOFile& file);""",
          """    bool Open(Core::FileSys::IFile& file);
+    void LoadDriveclubChunks(Core::FileSys::IFile* file);
+    bool IsDriveclubPackage() const { return driveclub_package; }
     bool installed_locally{};
-    bool driveclub_unknown_count{};
-    u32 ChunkCount() const { return chunks.empty() && installed_locally ? 1 : chunks.size(); }
+    u32 ChunkCount() const {
+        if (driveclub_package) return driveclub_chunk_count ? driveclub_chunk_count : 1;
+        return chunks.empty() && installed_locally ? 1 : chunks.size();
+    }
     bool HasMetadata() const { return playgoHeader.file_size != 0; }
     bool HasChunk(OrbisPlayGoChunkId id) const {
-        return driveclub_unknown_count || id < ChunkCount();
+        return (driveclub_package && !driveclub_chunk_count) || id < ChunkCount();
     }""")
     edit(header, """private:
     bool load_chunk_data(const Common::FS::IOFile& file, const chunk_t chunk, std::string& data);
 
 private:
     PlaygoHeader playgoHeader;""", """private:
-    PlaygoHeader playgoHeader{};""")
+    PlaygoHeader playgoHeader{};
+    bool driveclub_package{};
+    u16 driveclub_chunk_count{};""")
     (src / "core/file_format/playgo_chunk.cpp").write_text(PARSER)
 
     service = "core/libraries/playgo/playgo.cpp"
@@ -54,17 +60,109 @@ static bool IsRetailPackage(std::string_view serial, Core::FileSys::MntPoints& m
                 has_file("/app0/material/allmaterial.matbinbnd.dcx"));
     }
     return false;
+}
+
+static bool BadHandle(OrbisPlayGoHandle handle) {
+    return handle != PlaygoHandle ||
+           (playgo && playgo->IsDriveclubPackage() && handle != playgo->handle);
 }''')
-    edit(service, """    const auto file_path = mnt->GetHostPath("/app0/sce_sys/playgo-chunk.dat");
+    edit(service, """    if(!param) return ORBIS_PLAYGO_ERROR_BAD_POINTER;
+    LOG_INFO(Lib_PlayGo, "called, bufSize = {}", param->bufSize);
+    if (param->bufAddr == nullptr) {
+        return ORBIS_PLAYGO_ERROR_BAD_POINTER;
+    }
+    if (param->bufSize < 0x200000) {
+        return ORBIS_PLAYGO_ERROR_BAD_SIZE;
+    }
+    if (playgo) {""", """    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    const auto serial = Common::ElfInfo::Instance().GameSerial();
+    const bool installed = IsRetailPackage(serial, *mnt);
+    const bool driveclub = installed && BachataCompat::IsDriveclub(serial);
+    if (!driveclub) {
+        if (!param || !param->bufAddr) return ORBIS_PLAYGO_ERROR_BAD_POINTER;
+        if (param->bufSize < 0x200000) return ORBIS_PLAYGO_ERROR_BAD_SIZE;
+    }
+    if (playgo) {""")
+    edit(service, """    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    const auto file_path = mnt->GetHostPath("/app0/sce_sys/playgo-chunk.dat");
     if (!playgo->Open(file_path)) {
         LOG_WARNING(Lib_PlayGo, "Could not open PlayGo file");
-    }""", """    if (auto file = mnt->Open("/app0/sce_sys/playgo-chunk.dat")) {
-        if (!playgo->Open(*file)) LOG_WARNING(Lib_PlayGo, "Invalid PlayGo metadata");
+    }""", """    auto file = mnt->Open("/app0/sce_sys/playgo-chunk.dat");
+    playgo->installed_locally = installed;
+    if (driveclub) {
+        playgo->LoadDriveclubChunks(file.get());
+    } else if (file && !playgo->Open(*file)) {
+        LOG_WARNING(Lib_PlayGo, "Invalid PlayGo metadata");
+    }""")
+    edit(service, 'LOG_INFO(Lib_PlayGo,"BACHATA_PLAYGO_PACKAGE chunks={} language={} mask={:#x}",playgo->chunks.size(),system_lang,playgo->langMask);',
+         'LOG_INFO(Lib_PlayGo, "BACHATA_PLAYGO_PACKAGE chunks={} language={} mask={:#x}",\n'
+         '             playgo->ChunkCount(), system_lang, playgo->langMask);')
+    edit(service, "    if (handle != PlaygoHandle) {", "    if (BadHandle(handle)) {", count=11)
+    edit(service, "    if (handle != 1) {", "    if (BadHandle(handle)) {")
+    edit(service, "    if (param) {",
+         "    if (param && !(playgo && playgo->IsDriveclubPackage())) {")
+    edit(service, """    LOG_INFO(Lib_PlayGo, "called");
+
+    if (BadHandle(handle)) {
+        return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
     }
-    const auto serial = Common::ElfInfo::Instance().GameSerial();
-    playgo->installed_locally = IsRetailPackage(serial, *mnt);
-    playgo->driveclub_unknown_count = playgo->installed_locally &&
-        BachataCompat::IsDriveclub(serial) && playgo->chunks.empty();""")
+    if (outSpeed == nullptr) {""", """    if (BadHandle(handle)) {
+        return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
+    }
+    if (playgo && playgo->IsDriveclubPackage()) {
+        if (outSpeed) *outSpeed = OrbisPlayGoInstallSpeed::Full;
+        return ORBIS_OK;
+    }
+    LOG_INFO(Lib_PlayGo, "called");
+    if (outSpeed == nullptr) {""")
+    edit(service, """    LOG_INFO(Lib_PlayGo, "called");
+
+    if (BadHandle(handle)) {
+        return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
+    }
+    if (chunkIds == nullptr) {""", """    if (BadHandle(handle)) {
+        return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
+    }
+    if (playgo && playgo->IsDriveclubPackage()) return ORBIS_OK;
+    LOG_INFO(Lib_PlayGo, "called");
+    if (chunkIds == nullptr) {""")
+    edit(service, """    LOG_INFO(Lib_PlayGo, "called");
+
+    if (BadHandle(handle)) {
+        return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
+    }
+    if (!playgo) {
+        return ORBIS_PLAYGO_ERROR_NOT_INITIALIZED;
+    }
+
+    switch (speed) {""", """    if (BadHandle(handle)) {
+        return ORBIS_PLAYGO_ERROR_BAD_HANDLE;
+    }
+    if (!playgo) {
+        return ORBIS_PLAYGO_ERROR_NOT_INITIALIZED;
+    }
+    if (playgo->IsDriveclubPackage()) return ORBIS_OK;
+    LOG_INFO(Lib_PlayGo, "called");
+    switch (speed) {""")
+    edit(service, "    playgo->langMask = languageMask;",
+         "    if (!playgo->IsDriveclubPackage()) playgo->langMask = languageMask;")
+    edit(service, """    playgo.reset();
+    return ORBIS_OK;""", """    if (playgo->IsDriveclubPackage() && playgo->handle == 0) {
+        return ORBIS_PLAYGO_ERROR_NOT_INITIALIZED;
+    }
+    playgo.reset();
+    return ORBIS_OK;""")
+    edit(service, "            outLoci[i] = OrbisPlayGoLocus::NotDownloaded;",
+         "            if (!playgo->IsDriveclubPackage()) outLoci[i] = OrbisPlayGoLocus::NotDownloaded;")
+    edit(service, "    outProgress->progressSize = 0;", """    if (playgo->IsDriveclubPackage()) {
+        for (u32 i = 0; i < numberOfEntries; ++i) {
+            if (!playgo->HasChunk(chunkIds[i])) return ORBIS_PLAYGO_ERROR_BAD_CHUNK_ID;
+        }
+        *outProgress = {1, 1};
+        return ORBIS_OK;
+    }
+
+    outProgress->progressSize = 0;""")
     edit(service, """    if (playgo->GetPlaygoHeader().file_size == 0) {
         *outEntries = 0;
         return ORBIS_OK;
@@ -119,9 +217,20 @@ PARSER = r'''// SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <span>
 #include "playgo_chunk.h"
+
+void PlaygoFile::LoadDriveclubChunks(Core::FileSys::IFile* file) {
+    // The DRIVECLUB port only needs the chunk count from the installed package.
+    driveclub_package = true;
+    driveclub_chunk_count = 0;
+    std::array<u8, 12> header{};
+    if (file && file->Read(header.data(), header.size()) == s64(header.size())) {
+        driveclub_chunk_count = u16(header[10]) | (u16(header[11]) << 8);
+    }
+}
 
 bool PlaygoFile::Open(Core::FileSys::IFile& file) {
     // The same parser serves local files, archives and remote SAF documents.

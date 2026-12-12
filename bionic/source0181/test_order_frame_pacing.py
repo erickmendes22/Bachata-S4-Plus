@@ -22,6 +22,7 @@ PREFIX=r"""
 #include <thread>
 #include <string>
 #include "common/order_frame_pacing.h"
+#include "common/retail_frame_pacing.h"
 using u32=uint32_t; using u64=uint64_t;
 struct TestClock {
     using duration=std::chrono::nanoseconds; using rep=duration::rep;
@@ -170,6 +171,9 @@ void OnFlip(unsigned count){
     if(count==180 && switch_mode==1) Libraries::VideoOut::sceVideoOutSetFlipRate(1,0);
     if(count==90 && switch_mode==2) Common::OrderFramePacing::Configure("CUSA00785","01.02",{});
     if(count==180 && switch_mode==2) Common::OrderFramePacing::Configure("CUSA00785","01.02",Common::OrderFramePacing::PatchedInstruction);
+    if(count>=90 && count<180 && switch_mode==4) {
+        Common::RetailFramePacing::last_movie_frame.store(TestClock::now().time_since_epoch().count());
+    }
 }
 """
 MAIN=r"""
@@ -180,6 +184,7 @@ int main(int argc,char** argv){
     auto bytes=Common::OrderFramePacing::PatchedInstruction;
     if(profile==1)bytes[6]=2;
     Common::OrderFramePacing::Configure(profile==0?"CUSA00000":"CUSA00785",profile==3?"01.00":"01.02",bytes);
+    Common::RetailFramePacing::Configure(profile>=4, profile==5 ? 144.0f : 60.0f);
     Libraries::VideoOut::VideoOutDriver instance;active=&instance;Libraries::VideoOut::driver=&instance;
     Libraries::VideoOut::sceVideoOutSetFlipRate(1,requested_rate);
     for(unsigned i=0;i<(switch_mode==3?360u:1u);++i)
@@ -195,7 +200,8 @@ int main(int argc,char** argv){
         segment(5,80),segment(100,170),segment(200,300),notifications);
     const double vblank_hz=double(instance.main_port.vblank_status.count-1)*1e9/double(elapsed);
     if(switch_mode==3) assert(instance.main_port.vblank_status.count>=359);
-    else assert(vblank_hz>59.7 && vblank_hz<60.2);
+    else if (profile >= 4 && switch_mode != 4) assert(vblank_hz>478 && vblank_hz<482);
+    else if (profile < 4) assert(vblank_hz>59.7 && vblank_hz<60.2);
     assert(notifications==360);
 }
 """
@@ -442,6 +448,7 @@ assert 'std::atomic<int> flip_rate{0};' in (root/'src/core/libraries/videoout/dr
 with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
     tmp=Path(temporary);(tmp/'common').mkdir()
     (tmp/'common/order_frame_pacing.h').write_text(header)
+    (tmp/'common/retail_frame_pacing.h').write_text((root/'src/common/retail_frame_pacing.h').read_text())
     def build(name,code,android=True):
         cpp=tmp/(name+'.cpp');cpp.write_text(code);binary=tmp/name
         command=['c++','-std=c++23','-O1','-g','-Wall','-Wextra','-Werror','-Wno-missing-field-initializers','-fsanitize=undefined','-fno-sanitize-recover=all','-pthread','-DSHADPS4_ENABLE_FEX_GUEST_CPU','-I',str(tmp)]
@@ -470,6 +477,13 @@ with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
             fps,*_=run(binary,us,mode=3)
             assert abs(fps-1e6/us)<.01,(us,fps)
             cases+=1
+        for profile, cap in [(4, 60), (5, 120)]:
+            fps,*_=run(binary,4000,profile=profile)
+            assert abs(fps-cap)<.01,(profile,fps,cap)
+            cases+=1
+        _,first,movie,last=run(binary,4000,profile=5,mode=4)
+        assert abs(first-120)<.01 and abs(movie-60)<1.0 and abs(last-120)<.01,(first,movie,last)
+        cases+=1
         return cases
     binary=build('pacing',program());cases=check(binary)
     print(f'ORDER_FRAME_PACING_REAL_METHODS_PASS cases={cases} 17ms:30->58.823529 20ms:30->50 25ms:30->40 FIFO/vblank/60cap/guest30/patch-toggle/expensive-Present-backlog')
@@ -495,7 +509,7 @@ with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
         assert result.returncode==2 and 'LOST_WAKE_REPRODUCED notify-before-wait' in result.stdout
         print('ORDER_FRAME_PACING_NEGATIVE_PASS unsynchronized_stop_predicate')
         variants={
-            'vblank_only':(present.replace('if (!frame_limit || main_port.flip_rate.load(std::memory_order_relaxed) != 0)', 'if (true || !frame_limit || main_port.flip_rate.load(std::memory_order_relaxed) != 0)'),producer),
+            'vblank_only':(present.replace('if (!frame_limit || main_port.flip_rate.load(std::memory_order_relaxed) != 0 || movie)', 'if (true || !frame_limit || main_port.flip_rate.load(std::memory_order_relaxed) != 0 || movie)'),producer),
             'missing_notify':(present,producer.replace('request_cv.notify_one();','(void)0;')),
             'missing_cap':(present.replace('1000000000 / frame_limit','1').replace('1000000000 / limit','1'),producer),
             'ignore_guest_rate':(present.replace('(main_port.flip_rate.load(std::memory_order_relaxed) + 1)','1').replace('main_port.flip_rate.load(std::memory_order_relaxed) != 0','false').replace('main_port.flip_rate.load(std::memory_order_relaxed) == 0','true'),producer),

@@ -4,9 +4,9 @@ BS4-20261211-D61598FC: write-watch overflow. A texture-cache page has one
 PageManager watch while any registered image owns it. Track the exact owner
 ranges separately and emit only first/last owner protection transitions.
 The buffer tracker and its existing assertions are unchanged.
-BS4-20261211-7D90D55D: the last saved FEX syscall is mutex_unlock; that is
-not proof of the JIT fault's exact RIP. Match the donor's null-handle
-contract regardless, without masking an unrelated guest fault.
+BS4-20261211-7D90D55D: the saved guest RIP is at the syscall in the
+scePthreadMutexUnlock veneer. Match the donor's null-handle contract
+while leaving unrelated JIT fault handling to FEX.
 """
 from pathlib import Path
 import re

@@ -1,0 +1,106 @@
+"""Exercise the generated ring with simulated Vulkan timeline completion."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--source", type=Path, required=True)
+vk = parser.parse_args().source / "src/video_core/renderer_vulkan"
+ring = (vk / "vk_constant_ring.h").read_text()
+rasterizer = (vk / "vk_rasterizer.cpp").read_text()
+assert "elden_constants->NextEpochIfFull()" in rasterizer
+assert "elden_constants->Stamp()" in rasterizer
+assert rasterizer.index("texture_cache.ResolveImageReadbacks(address, size, true);",
+                        rasterizer.index("bool Rasterizer::BindEldenConstants(")) < rasterizer.index(
+                            "ring.Copy(address, std::span(snapshot).first(size), alignment)")
+
+cpp = r'''
+#include <cassert>
+#include <cstdint>
+#include <vector>
+using u8 = uint8_t;
+using u64 = uint64_t;
+using VAddr = u64;
+#define ASSERT(condition) assert(condition)
+u64 XXH3_64bits(const void*, std::size_t) { return 0; } // force collisions
+namespace Vulkan {
+struct Instance {
+    u64 NonCoherentAtomSize() const { return 256; }
+};
+struct Scheduler {
+    u64 tick = 1;
+    struct Semaphore {
+        u64 completed{};
+        void Refresh() {}
+        bool IsFree(u64 tick) const { return tick <= completed; }
+    } semaphore;
+    u64 CurrentTick() const { return tick; }
+    Semaphore* GetWorkSemaphore() { return &semaphore; }
+};
+}
+namespace VideoCore {
+enum class MemoryType { HostCached, Stream };
+struct Buffer {
+    std::vector<u8> mapped_data;
+    Buffer(const Vulkan::Instance&, u64, u64 size, MemoryType, const char*) : mapped_data(size) {}
+    void Flush(u64 offset, u64 size) { assert(offset % 256 == 0 && size != 0); }
+};
+}
+/* RING */
+int main() {
+    Vulkan::Instance instance;
+    Vulkan::Scheduler scheduler;
+    Vulkan::ConstantRing ring(instance, scheduler);
+    using Ring = Vulkan::ConstantRing;
+    std::vector<u8> bytes(Ring::EpochBytes, 19);
+    constexpr VAddr address = 0x40000;
+    const auto first = ring.Copy(address, bytes, 16);
+    assert(first && *first == 0);
+    ring.Stamp();
+    // A new submission rebinds the same bytes without allocating anything.
+    scheduler.tick = 2;
+    assert(ring.Copy(address, bytes, 16) == first);
+    ring.Stamp();
+    ring.NextEpochIfFull();
+    scheduler.tick = 3;
+    const auto second = ring.Copy(address, bytes, 16);
+    assert(second && *second == Ring::EpochBytes);
+    ring.Stamp();
+    ring.NextEpochIfFull();
+    // Different contents with the same hash must never produce a stale descriptor.
+    auto changed = bytes;
+    changed.back() = 37;
+    const auto small = ring.Copy(address, std::span(bytes).first(17), 16);
+    assert(small && *small == 2 * Ring::EpochBytes);
+    auto different = std::span(changed).first(17);
+    different.back() = 42;
+    const auto collision = ring.Copy(address, different, 16);
+    assert(collision && *collision == *small + 256);
+    assert(ring.Buffer().mapped_data[*small + 16] == 19);
+    assert(ring.Buffer().mapped_data[*collision + 16] == 42);
+    assert(ring.Copy(0, bytes, 16));
+    ring.Stamp();
+    ring.NextEpochIfFull();
+    scheduler.tick = 4;
+    scheduler.semaphore.completed = 1;
+    assert(!ring.Copy(0, changed, 16)); // would overwrite the rebind from tick 2
+    assert(ring.Buffer().mapped_data[*first] == 19);
+    scheduler.semaphore.completed = 2;
+    const auto wrapped = ring.Copy(0, changed, 16);
+    assert(wrapped && *wrapped == 0 && ring.Buffer().mapped_data[16] == 42);
+    assert(ring.Buffer().mapped_data[*second] == 19);
+    assert(!ring.Copy(0, {}, 16));
+}
+'''
+ring = re.sub(r"^#include (?:\"[^\"]+\"|<xxhash\.h>)\n|^#pragma once\n", "", ring, flags=re.M)
+with tempfile.TemporaryDirectory() as directory:
+    source = Path(directory) / "ring.cpp"
+    binary = source.with_suffix("")
+    source.write_text(cpp.replace("/* RING */", ring))
+    subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=undefined", str(source), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+print("BACHATA_ELDEN_CONSTANT_RING_PASS")
