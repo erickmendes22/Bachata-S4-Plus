@@ -31,7 +31,7 @@ def apply(root: Path) -> None:
          '#include "video_core/renderer_vulkan/vk_constant_ring.h"')
     edit(raster, "    ++retail_stream_draw;", """    ++retail_stream_draw;
     use_daedalus_constants = (BachataCompat::EldenRing() || BachataCompat::SpiderMan()) &&
-                             liverpool->DrawPipelineEnabled();
+                             liverpool->OnDrawThread();
     if (daedalus_constants) daedalus_constants->NextEpochIfFull();""")
     edit(raster, "void Rasterizer::ResetBindings(bool is_compute) {", """void Rasterizer::ResetBindings(bool is_compute) {
     if (daedalus_constants) daedalus_constants->Stamp();""")

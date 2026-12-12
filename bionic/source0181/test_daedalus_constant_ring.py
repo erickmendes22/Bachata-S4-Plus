@@ -14,7 +14,7 @@ rasterizer = (vk / "vk_rasterizer.cpp").read_text()
 assert "daedalus_constants->NextEpochIfFull()" in rasterizer
 assert "daedalus_constants->Stamp()" in rasterizer
 assert "(BachataCompat::EldenRing() || BachataCompat::SpiderMan()) &&" in rasterizer
-assert "liverpool->DrawPipelineEnabled();" in rasterizer
+assert "liverpool->OnDrawThread();" in rasterizer
 assert rasterizer.index("texture_cache.ResolveImageReadbacks(address, size, true);",
                         rasterizer.index("bool Rasterizer::BindDaedalusConstants(")) < rasterizer.index(
                             "ring.Copy(address, std::span(snapshot).first(size), alignment)")
