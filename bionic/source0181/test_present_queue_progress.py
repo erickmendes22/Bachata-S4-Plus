@@ -133,6 +133,7 @@ struct Liverpool {
     @@PENDING_CP@@
     @@SEND@@
     void ProcessCommands();
+    bool RetireSpiderFence(bool) { return true; }
     void Pump(){cp=true;gpu_id=std::this_thread::get_id();ProcessCommands();cp=false;gpu_id={};}
 };
 @@COMMANDS@@

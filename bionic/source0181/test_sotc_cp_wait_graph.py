@@ -204,6 +204,7 @@ struct Liverpool {
     void DrainDrawQueue(){} void ProcessCeQueue(){}
     @@SEND@@
     void ProcessCommands(); void Process(std::stop_token);
+    bool RetireSpiderFence(bool) { return true; }
     void SubmitAsc(u32,std::span<const u32>);
     std::array<u32,1> asc_configuration{};
     std::atomic<u32> asc_executed{0};

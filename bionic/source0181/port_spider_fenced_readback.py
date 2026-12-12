@@ -45,6 +45,18 @@ void Rasterizer::OnFence() {""")
         DrainDrawQueue();
         RetireSpiderFence(true);
         draw_snapshot_valid=false;""")
+    edit(cpu, """        const auto packet = ReadPm4Packet(dcb);""", """        if (spider_fence.tick) {
+            // Indirect or borrowed command buffers can themselves read guest memory.
+            const std::span<const u32> copied =
+                owned_buffers ? std::span<const u32>{owned_buffers->first} : std::span<const u32>{};
+            if (!IsCopiedSpiderFenceCommand(dcb, copied)) {
+                while (!RetireSpiderFence()) {
+                    YIELD_GFX();
+                    ProcessCommands();
+                }
+            }
+        }
+        const auto packet = ReadPm4Packet(dcb);""")
     edit(cpu, """        const auto* header = reinterpret_cast<const PM4Header*>(packet.data());
         const u32 type = header->type;
 
@@ -160,5 +172,13 @@ static bool CanDecodeBeforeSpiderFence(const PM4Header& header) {
     default:
         return false;
     }
+}
+
+static bool IsCopiedSpiderFenceCommand(std::span<const u32> packet, std::span<const u32> copied) {
+    if (copied.empty()) return false;
+    const auto address = reinterpret_cast<std::uintptr_t>(packet.data());
+    const auto base = reinterpret_cast<std::uintptr_t>(copied.data());
+    if (address < base || address - base >= copied.size_bytes()) return false;
+    return packet.size_bytes() <= copied.size_bytes() - (address - base);
 }
 '''

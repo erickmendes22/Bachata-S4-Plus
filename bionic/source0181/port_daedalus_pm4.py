@@ -24,6 +24,8 @@ def apply(root: Path) -> None:
 
     replace('#include "video_core/amdgpu/pm4_cmds.h"',
             '#include "video_core/amdgpu/pm4_cmds.h"\n#include "video_core/amdgpu/pm4_stream.h"')
+    replace("    const auto cpus=std::thread::hardware_concurrency();",
+            "    auto cpus=std::thread::hardware_concurrency();")
     replace("""    auto* dst=&regs.reg_array[first];
     if (std::memcmp(dst,p,bytes)!=0) {""",
             """    if (!bytes || first >= Regs::NumRegs ||
@@ -168,14 +170,21 @@ def apply(root: Path) -> None:
                          : "environment_disabled";
     } else if (BachataCompat::IsDriveclub(serial)) {
         const char* option = std::getenv("BB_DRAW_PIPE");
-        // DRIVECLUB has not yet reached its first present in the shared core.
-        enabled = option && option[0] == '1';
+#ifdef __ANDROID__
+        cpu_set_t allowed;
+        CPU_ZERO(&allowed);
+        if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+            cpus = std::max(1, CPU_COUNT(&allowed));
+        }
+#endif
+        enabled = option && option[0] ? option[0] == '1' : cpus >= 8;
         reason = option && option[0] ? (enabled ? "environment_enabled" : "environment_disabled") :
-            "port_inline_fence_ownership";
+            (enabled ? "driveclub_cpu_default" : "fewer_than_8_cpus");
     }
     // The Vulkan recorder""")
     replace('#include "common/elf_info.h"',
-            '#include "common/bachata_title_ids.h"\n#include "common/elf_info.h"')
+            '#include "common/bachata_title_ids.h"\n#include "common/elf_info.h"\n'
+            '#ifdef __ANDROID__\n#include <sched.h>\n#endif')
     liverpool.write_text(source)
 
 

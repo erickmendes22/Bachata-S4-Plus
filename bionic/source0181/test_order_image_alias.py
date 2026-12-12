@@ -112,6 +112,7 @@ struct Liverpool {
  template<bool wait_done=false>
  @SEND_COMMAND@
  void ProcessCommands();
+ bool RetireSpiderFence(bool) { return true; }
 };
 @PROCESS_COMMANDS@
 }

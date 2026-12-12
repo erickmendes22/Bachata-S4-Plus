@@ -334,8 +334,9 @@ int main(){
         cp.QueueDirectDraw("draw:{}",nullptr,false,0);cp.DrainDrawQueue();
         assert(cp.draw_worker.joinable() && renderer.observations.size()==1);
     }
-    for(const auto* serial:{"CUSA02299","CUSA18723"}) {
+    for(const auto* serial:{"CUSA02299","CUSA18723","CUSA00093"}) {
         Common::ElfInfo::Instance().serial=serial;
+        setenv("BB_DRAW_PIPE","1",1);
         Vulkan::Rasterizer renderer;Liverpool cp{renderer};
         assert(cp.DrawPipelineEnabled());
         cp.regs.reg_array[0]=21;
@@ -347,6 +348,16 @@ int main(){
         assert(cp.draw_worker.joinable());
         assert((renderer.ordered==std::vector<int>{21,22,23}));
         assert(renderer.prepared_after_write==81);
+    }
+    unsetenv("BB_DRAW_PIPE");
+    {
+        Vulkan::Rasterizer renderer;Liverpool cp{renderer};
+        assert(cp.DrawPipelineEnabled() == (std::thread::hardware_concurrency() >= 8));
+    }
+    {
+        setenv("BB_DRAW_PIPE","0",1);
+        Vulkan::Rasterizer renderer;Liverpool cp{renderer};
+        assert(!cp.DrawPipelineEnabled());
     }
     std::cout<<"BACHATA_DONOR_DRAW_PIPE_PASS owned-state/pointed-V#/FIFO/side-effects/lookup-barrier/compute/eviction/4096-wraps\n";
 }

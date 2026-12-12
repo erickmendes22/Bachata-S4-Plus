@@ -44,6 +44,7 @@ def main() -> None:
     assert "std::span{&region, 1}, true" in batch
     assert "ProcessSpiderLinearDownloads();" in function(textures, "void TextureCache::ProcessDownloadImages(")
     assert "QueueOrPublishSpiderFence" in gfx and "while (!RetireSpiderFence())" in gfx
+    assert gfx.index("IsCopiedSpiderFenceCommand(dcb, copied)") < gfx.index("ReadPm4Packet(dcb)")
     assert "RetireSpiderFence(true);" in function(liverpool, "void Liverpool::ProcessCommands(")
     assert "while (!RetireSpiderFence())" in function(liverpool, "Liverpool::Task Liverpool::ProcessCompute(")
     eos = gfx.split("case PM4ItOpcode::EventWriteEos: {", 1)[1].split("break;", 1)[0]
@@ -56,6 +57,7 @@ def main() -> None:
         "void Liverpool::QueueOrPublishSpiderFence(",
         "bool Liverpool::RetireSpiderFence(",
         "static bool CanDecodeBeforeSpiderFence(",
+        "static bool IsCopiedSpiderFenceCommand(",
     ))
 
     code = r'''
@@ -232,6 +234,12 @@ static void TestFenceHandoff() {
     assert(!CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::WaitRegMem}}));
     assert(!CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::DmaData}}));
     assert(!CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::Nop}}));
+    const std::array<u32, 2> owned{1, 2};
+    const std::array<u32, 1> borrowed{3};
+    assert(IsCopiedSpiderFenceCommand(std::span{owned}.last(1), owned));
+    assert(!IsCopiedSpiderFenceCommand(owned, std::span{owned}.first(1)));
+    assert(!IsCopiedSpiderFenceCommand(borrowed, owned));
+    assert(!IsCopiedSpiderFenceCommand(owned, {}));
 }
 }
 
