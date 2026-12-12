@@ -179,5 +179,7 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     from port_drive_temporal import apply as apply_drive_temporal
     apply_drive_temporal(root)
     apply_spider_staged_readback(root)
+    from port_spider_fenced_readback import apply as apply_spider_fenced_readback
+    apply_spider_fenced_readback(root)
     from port_retail_lifetime import apply as apply_retail_lifetime
     apply_retail_lifetime(root)

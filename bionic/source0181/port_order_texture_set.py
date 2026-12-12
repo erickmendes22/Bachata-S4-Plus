@@ -12,18 +12,22 @@ API=r'''    // BACHATA_ORDER_TEXTURE_SET: no cached raw Vulkan handle is trusted
     struct OrderSampledSetEntry {
         ImageId id{};
         VAddr guest_address{};
+        u32 registry_size{};
         ImageViewInfo view_info{};
         vk::ImageView handle{};
         ViewMemo memo{};
     };
     bool CheckOrderSampledSet(std::span<OrderSampledSetEntry> entries,
-                              u64 generation, bool remember);
+                              u64& generation, bool remember);
+    bool KeepsSpiderTextureRanges() const noexcept { return bool(spider_set_epochs); }
 '''
 METHOD=r'''bool TextureCache::CheckOrderSampledSet(std::span<OrderSampledSetEntry> entries,
-                                         u64 generation, bool remember) {
-    if(entries.empty() || generation!=RegistryGeneration()) return false;
+                                         u64& generation, bool remember) {
+    if(entries.empty()) return false;
     std::scoped_lock lock{mutex};
-    if(generation!=RegistryGeneration()) return false;
+    const u64 current_generation = RegistryGeneration();
+    const bool retain_ranges = !remember && spider_set_epochs && generation < current_generation;
+    if(generation!=current_generation && !retain_ranges) return false;
     for(auto& entry:entries) {
         if(!entry.id) {
             if(entry.handle || entry.guest_address) return false;
@@ -39,6 +43,11 @@ METHOD=r'''bool TextureCache::CheckOrderSampledSet(std::span<OrderSampledSetEntr
            image.track_addr!=image.info.guest_address ||
            image.track_addr_end!=image.info.guest_address+image.info.guest_size ||
            (image.backing->num_samples>1)!=(image.info.num_samples>1)) return false;
+        // Spider-Man retains exact sampled spans across unrelated registry changes.
+        // An oversized span, a changed span or a different live view uses normal binding.
+        if(retain_ranges && (entry.registry_size!=image.info.guest_size ||
+            spider_set_epochs->Get(entry.guest_address,entry.registry_size,current_generation,4)>
+                generation)) return false;
         const auto& range=entry.view_info.range;
         if(!range.extent.levels || !range.extent.layers ||
            range.base.level>=image.info.resources.levels ||
@@ -46,6 +55,7 @@ METHOD=r'''bool TextureCache::CheckOrderSampledSet(std::span<OrderSampledSetEntr
            range.extent.levels>image.info.resources.levels-range.base.level ||
            range.extent.layers>image.info.resources.layers-range.base.layer) return false;
         if(remember) {
+            if(entry.registry_size!=image.info.guest_size) entry.registry_size=0;
             ImageViewId selected{};
             for(auto id:image.backing->image_view_ids) {
                 if(!slot_image_views.IsAllocated(id)) continue;
@@ -76,6 +86,7 @@ METHOD=r'''bool TextureCache::CheckOrderSampledSet(std::span<OrderSampledSetEntr
         image.binding.is_bound=1u;
         image.usage.texture=1u;
     }
+    generation=current_generation;
     return true;
 }
 
@@ -144,10 +155,12 @@ METHODS=r'''Rasterizer::OrderTextureSetMemo* Rasterizer::OrderTextureSetSlot(
 '''
 BEGIN=r'''    OrderTextureSetKey order_set_key{};
     auto* order_set=OrderTextureSetSlot(stage,order_set_key);
+    const bool track_spider_ranges=order_set && texture_cache.KeepsSpiderTextureRanges();
+    const u64 set_resolve_generation=track_spider_ranges ? texture_cache.RegistryGeneration() : 0;
     bool order_set_hit=false;
     u32 order_miss_reason=0;
     if(order_set && order_set->valid && order_set->key==order_set_key &&
-       order_set->generation==texture_cache.RegistryGeneration() &&
+       (track_spider_ranges || order_set->generation==texture_cache.RegistryGeneration()) &&
        order_set_key.mapping_generation==memory->MappingGeneration()) {
         order_miss_reason=3;
         // Own the complete memo across any recorder/cache callbacks.
@@ -209,6 +222,10 @@ END=r'''        // The full native path above remains authoritative for all miss
                 auto& entry=next.entries[i];
                 entry.id=id;
                 entry.guest_address=order_set_key.addresses[i];
+                if(id && track_spider_ranges && next.generation==set_resolve_generation &&
+                   entry.guest_address==desc.info.guest_address) {
+                    entry.registry_size=desc.info.guest_size;
+                }
                 entry.view_info=desc.view_info;
                 entry.handle=image_infos[first_image_idx+i].imageView;
             }

@@ -62,6 +62,7 @@ PREAMBLE = r'''
 #include <numeric>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -104,7 +105,14 @@ struct ComponentMapping {
     }
     auto operator<=>(const ComponentMapping&)const=default;
 };
-using UniqueImageView=u64;
+using ImageView=u64;
+struct UniqueImageView {
+    ImageView handle{};
+    UniqueImageView() = default;
+    UniqueImageView(ImageView handle_) : handle(handle_) {}
+    operator ImageView() const { return handle; }
+    ImageView operator*() const { return handle; }
+};
 }
 struct CheckedMutex {
     bool held=false;
@@ -128,8 +136,9 @@ __VIEW__;
 struct UniqueImage {u64 handle=0;};
 struct ImageInfo {
     u32 num_samples=1;VAddr guest_address=0x10000;u32 guest_size=4096;
-    struct {bool is_tiled=false;}props;
+    struct {bool is_tiled=false,is_depth=false;}props;
     struct {u32 width=32;}size;
+    SubresourceExtent resources{1,1};
     struct {VAddr cmask_addr=0,fmask_addr=0,htile_addr=0;}meta_info;
 };
 struct Image {
@@ -152,6 +161,9 @@ struct Image {
     }
     bool IsTracked()const{return false;}
     ImageView& FindView(const ImageViewInfo&,bool ensure_guest_samples=true);
+    ImageId depth_id{};
+    VAddr track_addr{},track_addr_end{};
+    struct {bool texture{};}usage;
 };
 Common::IncrementalIdProvider<u64> Image::global_image_uid{};
 __BACKING_UID_DEF__
@@ -185,10 +197,12 @@ struct Scheduler {
     std::deque<std::function<void()>> pending;
     void DeferOperation(std::function<void()> fn){pending.push_back(std::move(fn));}
     void Finish(){while(!pending.empty()){auto fn=std::move(pending.front());pending.pop_front();fn();}}
+    u64 CurrentTick() const {return 10;}
 };
 struct TextureCache {
     struct Registry { ImagePageOwners page_owners; struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
     Registry* elden_registry{};
+    std::unique_ptr<EldenWorkload::ImageEpochs> spider_set_epochs;
     enum class BindingType {Texture,Storage,RenderTarget,DepthTarget};
     struct ImageDesc {
         ImageInfo info;ImageViewInfo view_info;BindingType type=BindingType::Texture;
@@ -203,6 +217,7 @@ struct TextureCache {
     Vulkan::Runtime runtime;CheckedMutex mutex,download_images_mutex;
     PageTable page_table;Lru lru_cache;Scheduler scheduler;
     std::atomic<u64> registry_generation{0};u64 total_used_memory=0,gc_tick=1;
+    u64 RegistryGeneration() const {return registry_generation.load();}
     bool readback_linear_images=true;
     std::set<ImageId> download_images;
     std::map<u32, ImageId> driveclub_depth_twins;
@@ -237,6 +252,8 @@ struct TextureCache {
     }
 #if TEST_ORDER_MEMO
     __VIEW_MEMO__;
+    __ORDER_SET_ENTRY__;
+    bool CheckOrderSampledSet(std::span<OrderSampledSetEntry>,u64&,bool);
     ImageView* TryViewMemo(ImageId,const ImageViewInfo&,const ViewMemo&);
     void RememberViewMemo(ImageId,const ImageViewInfo&,const ImageView&,ViewMemo&);
     ImageView& FindTexture(ImageId,const ImageDesc&,ViewMemo* memo=nullptr);
@@ -396,6 +413,54 @@ static void TestDeferredRetirement(){
     auto newer=Warm(cache,recycled,desc);newer.image_uid=uid;
     assert(!cache.TryViewMemo(recycled,desc.view_info,newer));
 }
+static void TestSpiderRangeRetention() {
+    TextureCache cache;
+    cache.spider_set_epochs = std::make_unique<EldenWorkload::ImageEpochs>();
+    const auto id = cache.Add(0x10000);
+    auto& image = cache.slot_images[id];
+    image.track_addr = image.info.guest_address;
+    image.track_addr_end = image.track_addr + image.info.guest_size;
+    image.flags &= ~ImageFlagBits::Dirty;
+    const auto view = View();
+    const auto handle = image.FindView(view).image_view;
+    auto generation = cache.RegistryGeneration();
+    std::array entries{
+        TextureCache::OrderSampledSetEntry{id, image.track_addr, image.info.guest_size, view, handle},
+        TextureCache::OrderSampledSetEntry{},
+    };
+    assert(cache.CheckOrderSampledSet(entries, generation, true));
+    const auto unrelated = cache.Add(0x400000);
+    assert(cache.RegistryGeneration() > generation);
+    assert(cache.CheckOrderSampledSet(entries, generation, false));
+    assert(generation == cache.RegistryGeneration() && image.usage.texture && image.binding.is_bound);
+
+    image.binding.is_bound = false;
+    cache.UnregisterImage(unrelated);
+    assert(cache.CheckOrderSampledSet(entries, generation, false));
+    image.binding.is_bound = false;
+    cache.Add(0x18000);
+    assert(!cache.CheckOrderSampledSet(entries, generation, false));
+    assert(!image.binding.is_bound && generation < cache.RegistryGeneration());
+
+    generation = cache.RegistryGeneration();
+    assert(cache.CheckOrderSampledSet(entries, generation, true));
+    entries.front().registry_size = 0;
+    cache.Add(0x800000);
+    assert(!cache.CheckOrderSampledSet(entries, generation, false));
+    assert(!image.binding.is_bound);
+
+    generation = cache.RegistryGeneration();
+    entries.front().registry_size = image.info.guest_size;
+    entries.front().memo.view_uid++;
+    assert(!cache.CheckOrderSampledSet(entries, generation, false));
+    assert(!image.binding.is_bound);
+
+    assert(cache.CheckOrderSampledSet(entries, generation, true));
+    cache.spider_set_epochs.reset();
+    cache.Add(0xc00000);
+    assert(!cache.CheckOrderSampledSet(entries, generation, false));
+    assert(!image.binding.is_bound);
+}
 static AmdGpu::Image Sharp(u64 salt=0){return {{0x10000,salt,2,3}};}
 static void TestDescriptorOwnership(){
     TextureCache cache;auto id=cache.Add();Vulkan::Rasterizer raster(cache);
@@ -450,6 +515,7 @@ int main(int argc,char** argv){
     Common::ElfInfo::Instance().serial=serial;
     TestLastView(ImageLastViewMemoEnabled());TestCompleteViewKey();TestBackingSamples();
 #if TEST_ORDER_MEMO
+    TestSpiderRangeRetention();
     if(OrderDescriptorViewMemoEnabled()){
         TestDescriptorHitsAndEffects();TestViewSlotReuse();TestBackingRecreatedAtSameAddress();
         TestDescriptorMsaaAndRefresh();TestDeferredRetirement();TestDescriptorOwnership();
@@ -472,7 +538,8 @@ def program(root):
     order = 'BACHATA_ORDER_TEXTURE_VIEW_MEMO_V1' in header
     common = '\n'.join(strip_includes((src / name).read_text()) for name in (
         'common/types.h', 'common/enum.h', 'common/alignment.h', 'common/incremental_id.h',
-        'common/slot_vector.h', 'video_core/texture_cache/types.h'))
+        'common/slot_vector.h', 'video_core/texture_cache/types.h',
+        'video_core/texture_cache/image_epochs.h'))
     values = {
         '__ORDER__': '1' if order else '0', '__COMMON__': common,
         '__POLICY__': strip_includes((src / 'video_core/texture_cache/texture_view_memo_policy.h').read_text()),
@@ -485,11 +552,13 @@ def program(root):
         '__VIEW_UID_DEF__': 'Common::IncrementalIdProvider<u64> ImageView::global_view_uid{};' if order else '',
         '__FIND_VIEW__': function((src / 'video_core/texture_cache/image.cpp').read_text(), 'ImageView& Image::FindView('),
         '__VIEW_MEMO__': function(header, '    struct ViewMemo {') if order else '',
+        '__ORDER_SET_ENTRY__': function(header, '    struct OrderSampledSetEntry {') if order else '',
         '__UPDATE_IMAGE__': function(header, '    void UpdateImage(') if order else '',
         '__FREE_IMAGE__': function(header, '    void FreeImage(') if order else '',
         '__TEXTURE_METHODS__': '\n'.join(function(cache, signature) for signature in (
             'ImageView* TextureCache::TryViewMemo(', 'void TextureCache::RememberViewMemo(',
-            'ImageView& TextureCache::FindTexture(', 'void TextureCache::RegisterImage(',
+            'ImageView& TextureCache::FindTexture(', 'bool TextureCache::CheckOrderSampledSet(',
+            'void TextureCache::RegisterImage(',
             'void TextureCache::UnregisterImage(', 'void TextureCache::DeleteImage(')) if order else '',
         '__DESC_ENTRY__': function(raster_h, '    struct ImageDescCacheEntry {') if order else '',
         '__RASTER_MEMBERS__': '', '__RASTER_METHODS__': '',

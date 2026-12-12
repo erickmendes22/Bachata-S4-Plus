@@ -39,17 +39,38 @@ def main() -> None:
     assert download.index("Transit(src, layout") < download.index("FlushBarriers()") < \
         download.index("copyImageToBuffer(src->GetImage(), layout")
     textures = (src / "video_core/texture_cache/texture_cache.cpp").read_text()
-    assert "std::span{&region, 1}, true" in function(textures, "void TextureCache::PrepareSpiderSceneReadback(")
-    assert "std::span{&region, 1}, spider" in function(textures, "void TextureCache::ProcessDownloadImages(")
+    assert "std::span{&region, 1}, true" in function(textures, "std::optional<u64> TextureCache::StageSpiderSceneCopy(")
+    batch = function(textures, "void TextureCache::ProcessSpiderLinearDownloads(")
+    assert "std::span{&region, 1}, true" in batch
+    assert "ProcessSpiderLinearDownloads();" in function(textures, "void TextureCache::ProcessDownloadImages(")
+    assert "QueueOrPublishSpiderFence" in gfx and "while (!RetireSpiderFence())" in gfx
+    assert "RetireSpiderFence(true);" in function(liverpool, "void Liverpool::ProcessCommands(")
+    assert "while (!RetireSpiderFence())" in function(liverpool, "Liverpool::Task Liverpool::ProcessCompute(")
+    eos = gfx.split("case PM4ItOpcode::EventWriteEos: {", 1)[1].split("break;", 1)[0]
+    assert "Command::GdsStore" in eos and "}, allow_defer);" in eos
+    assert eos.index("rasterizer->OnFence()") < eos.index("event_eos->SignalFence")
+    eop = gfx.split("case PM4ItOpcode::EventWriteEop: {", 1)[1].split("break;", 1)[0]
+    assert eop.index("rasterizer->OnFence()") < eop.index("event_eop->SignalFence") < \
+        eop.index("InterruptId::GfxEop")
+    fence = "\n".join(function(liverpool, name) for name in (
+        "void Liverpool::QueueOrPublishSpiderFence(",
+        "bool Liverpool::RetireSpiderFence(",
+        "static bool CanDecodeBeforeSpiderFence(",
+    ))
 
     code = r'''
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cassert>
+#include <functional>
+#include <optional>
 #include <span>
+#include <vector>
 #include "common/types.h"
+#include "common/alignment.h"
 #include "video_core/renderer_vulkan/vk_readback_overlap.h"
+#define ASSERT(condition) assert(condition)
 
 @PACKING@
 
@@ -58,7 +79,205 @@ struct Liverpool { @CONTEXT_REGS@; };
 constexpr u32 NUM_COLOR_BUFFERS = 8;
 @DECODER@
 
+namespace vk {
+enum class ImageAspectFlagBits { eColor, eDepth };
+struct BufferImageCopy {
+    u64 bufferOffset;
+    u32 bufferRowLength, bufferImageHeight;
+    struct { ImageAspectFlagBits aspect; u32 mip, first_layer, layers; } imageSubresource;
+    struct { u32 width, height, depth; } imageExtent;
+};
+}
+static bool ready;
+struct Memory {
+    static Memory* Instance() { static Memory instance; return &instance; }
+    std::vector<std::pair<u64, u8>> writes;
+    bool generation_ok = true;
+    bool TryWriteBacking(u8* address, const u8* bytes, u64 size) {
+        assert(ready && size && bytes[0] == bytes[size - 1]);
+        writes.emplace_back(reinterpret_cast<u64>(address), bytes[0]);
+        return true;
+    }
+    bool TryWriteBackingAtGeneration(u64 address, const u8* bytes, u64 size, u64) {
+        return generation_ok && TryWriteBacking(reinterpret_cast<u8*>(address), bytes, size);
+    }
+};
+namespace Core { using Memory = ::Memory; }
+enum class MemoryType { HostCached };
+struct Buffer { std::vector<u8> contents; };
+struct StagingRef {
+    Buffer* buffer{};
+    u64 offset{}, size{};
+    u8* mapped{};
+    void Invalidate() const { assert(ready); }
+};
+struct StagingPool {
+    Buffer buffer;
+    std::vector<u64> sizes;
+    u32 frees{};
+    StagingRef Request(u64 bytes, MemoryType, u64 alignment, bool held) {
+        assert(alignment == 16 && held && frees == sizes.size());
+        ready = false;
+        sizes.push_back(bytes);
+        buffer.contents.assign(bytes + 32, 0);
+        return {&buffer, 32, bytes, buffer.contents.data() + 32};
+    }
+    void FreeDeferred(StagingRef ref) {
+        assert(ref.buffer && ready);
+        if (ref.buffer == &buffer) ++frees;
+    }
+};
+using ImageId = u32;
+struct Image {
+    struct Info {
+        u64 guest_address{0x10000};
+        struct { u32 width{3}, height{3}, depth{1}; } size;
+        struct { u32 layers{1}; } resources;
+        struct { bool is_depth{}; } props;
+        u32 pitch{3}, num_bits{8};
+        u64 guest_size{9};
+    } info;
+    struct Backing { u64 backing_uid{2}; } storage;
+    Backing* backing{&storage};
+    u64 image_uid{1};
+    bool SafeToDownload() const { return true; }
+};
+static bool IsSpiderSceneReadbackImage(const Image&) { return true; }
+struct Runtime {
+    StagingPool pool;
+    StagingPool& GetStagingPool() { return pool; }
+    bool SpiderReadbackUnchanged(u64 id) const { return id == 2; }
+    void DownloadImage(Image* image, Buffer* buffer, std::span<const vk::BufferImageCopy> copies,
+                       bool preserve_layout) {
+        assert(preserve_layout && copies.size() == 1 && !ready);
+        auto offset = copies[0].bufferOffset;
+        assert(offset % 16 == 0 && offset + image->info.guest_size <= buffer->contents.size());
+        std::fill_n(buffer->contents.begin() + offset, image->info.guest_size,
+                    static_cast<u8>(image->info.guest_address));
+    }
+};
+struct TextureCache {
+    struct { StagingRef staging; u64 image_uid, backing_uid, tick, mapping_generation; }
+        spider_scene_readback{};
+    struct Scheduler {
+        u32 waited{}, finished{};
+        void NoteSpiderReadback(bool scene) { assert(scene); }
+        void Wait(u64 tick) { assert(tick == 9); ++waited; ready = true; }
+        void Finish() { ++finished; ready = true; }
+    } scheduler;
+    Runtime runtime;
+    std::vector<ImageId> download_images;
+    std::array<Image, 65> slot_images;
+    void ReleaseSpiderSceneReadback() { spider_scene_readback = {}; }
+    void ProcessSpiderLinearDownloads();
+};
+@READBACK_BATCH@
+
+namespace FenceFixture {
+namespace Common { template <class T> using UniqueFunction = std::function<T()>; }
+enum class PM4ItOpcode {
+    SetConfigReg, SetContextReg, SetShReg, SetUconfigReg, WaitRegMem, DmaData, Nop
+};
+struct PM4Header { u32 type; struct { PM4ItOpcode opcode; } type3; };
+struct Rasterizer {
+    struct Timeline {
+        u64 done{};
+        u32 waits{};
+        bool IsFree(u64 tick) const { return tick <= done; }
+        void Wait(u64 tick) { ++waits; done = tick; }
+    } timeline;
+    std::optional<u64> copy;
+    std::optional<u64> SubmitSpiderFenceReadback() { return copy; }
+    Timeline& GetScheduler() { return timeline; }
+};
+struct Liverpool {
+    Rasterizer* rasterizer;
+    bool draw_owner = true, cp_progress{};
+    struct { u64 tick{}; Common::UniqueFunction<void> publish; } spider_fence;
+    bool OnDrawThread() const { return draw_owner; }
+    void QueueOrPublishSpiderFence(Common::UniqueFunction<void>&&, bool);
+    bool RetireSpiderFence(bool wait = false);
+};
+@FENCE@
+
+static void TestFenceHandoff() {
+    Rasterizer rasterizer;
+    Liverpool cp{&rasterizer, true, false, {}};
+    std::vector<u32> observed;
+    rasterizer.copy = 12;
+    cp.QueueOrPublishSpiderFence([&] {
+        assert(!cp.OnDrawThread() && !cp.spider_fence.tick && rasterizer.timeline.done >= 12);
+        observed.push_back(1); // scene bytes
+        observed.push_back(2); // guest label
+        observed.push_back(3); // guest interrupt
+    }, true);
+    assert(observed.empty() && cp.spider_fence.tick == 12 && rasterizer.timeline.waits == 0);
+    cp.draw_owner = false;
+    assert(!cp.RetireSpiderFence() && observed.empty());
+    rasterizer.timeline.done = 12;
+    assert(cp.RetireSpiderFence() && cp.cp_progress);
+    assert(observed == (std::vector<u32>{1, 2, 3}));
+    assert(cp.RetireSpiderFence() && observed.size() == 3);
+
+    cp.draw_owner = true;
+    cp.QueueOrPublishSpiderFence([&] { observed.push_back(4); }, false);
+    assert(observed.back() == 4 && !cp.spider_fence.tick);
+    rasterizer.copy = 13;
+    cp.QueueOrPublishSpiderFence([&] { observed.push_back(5); }, true);
+    cp.draw_owner = false;
+    assert(cp.RetireSpiderFence(true) && rasterizer.timeline.waits == 1);
+    assert(observed.back() == 5);
+    assert(CanDecodeBeforeSpiderFence({0, {PM4ItOpcode::Nop}}));
+    assert(CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::SetShReg}}));
+    assert(!CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::WaitRegMem}}));
+    assert(!CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::DmaData}}));
+    assert(!CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::Nop}}));
+}
+}
+
+static void TestLinearReadbackBatches() {
+    TextureCache cache;
+    for (u32 i = 0; i < 65; ++i) {
+        cache.download_images.push_back(i);
+        cache.slot_images[i].info.guest_address += i;
+    }
+    cache.ProcessSpiderLinearDownloads();
+    auto& pool = cache.runtime.pool;
+    auto& writes = Memory::Instance()->writes;
+    assert(pool.sizes == (std::vector<u64>{63 * 16 + 9, 9}));
+    assert(pool.frees == 2 && cache.scheduler.finished == 2 && writes.size() == 65);
+    for (u32 i = 0; i < writes.size(); ++i) assert(writes[i].second == i);
+    assert(cache.download_images.empty());
+
+    cache.download_images = {0};
+    Buffer earlier{std::vector<u8>(9, 42)};
+    cache.spider_scene_readback = {{&earlier, 0, 9, earlier.contents.data()}, 1, 2, 9, 78};
+    cache.ProcessSpiderLinearDownloads();
+    assert(cache.scheduler.waited == 1 && pool.frees == 2 && writes.back().second == 42);
+    assert(cache.download_images.empty() && !cache.spider_scene_readback.staging.buffer);
+
+    cache.download_images = {0};
+    Memory::Instance()->generation_ok = false;
+    cache.spider_scene_readback = {{&earlier, 0, 9, earlier.contents.data()}, 1, 2, 9, 78};
+    cache.ProcessSpiderLinearDownloads();
+    assert(cache.scheduler.waited == 2 && pool.frees == 3 && writes.back().second == 0);
+
+    cache.download_images = {0, 1};
+    constexpr u64 large = 9 * 1024 * 1024;
+    for (auto id : cache.download_images) {
+        auto& info = cache.slot_images[id].info;
+        info.size = {3072, 3072, 1};
+        info.pitch = 3072;
+        info.guest_size = large;
+    }
+    cache.ProcessSpiderLinearDownloads();
+    assert(pool.sizes[3] == large && pool.sizes[4] == large && pool.frees == 5);
+    assert(writes[writes.size() - 2].second == 0 && writes.back().second == 1);
+}
+
 int main() {
+    TestLinearReadbackBatches();
+    FenceFixture::TestFenceHandoff();
     for (u32 c = 0; c < 256; ++c) {
         for (u32 u = 0; u < 256; ++u) {
             const auto packed = PackDistanceOutputs(c, u, 5, 4, 7);
@@ -131,6 +350,7 @@ int main() {
 }
 '''
     code = (code.replace("@PACKING@", packing).replace("@DECODER@", decoder)
+            .replace("@READBACK_BATCH@", batch).replace("@FENCE@", fence)
             .replace("@CONTEXT_REGS@", registers))
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "daedalus_contracts"

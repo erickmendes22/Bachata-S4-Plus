@@ -1,4 +1,4 @@
-"""Bring the Port's image identity and alias selection into the shared texture cache."""
+"""Bring the Ports' image identity, registry spans and alias selection to the shared cache."""
 from pathlib import Path
 import shutil
 
@@ -34,6 +34,7 @@ def apply(root: Path) -> None:
         EldenWorkload::ImageEpochs epochs;
     };
     std::unique_ptr<EldenRegistry> elden_registry;
+    std::unique_ptr<EldenWorkload::ImageEpochs> spider_set_epochs;
     ImageId FindEldenImageLocked(ImageDesc& desc, bool exact_fmt);""")
     edit("texture_cache.cpp", '#include "video_core/texture_cache/texture_cache.h"',
          '#include "video_core/texture_cache/texture_cache.h"\n'
@@ -49,7 +50,14 @@ def apply(root: Path) -> None:
         edit("texture_cache.cpp", flag + "\n    registry_generation.fetch_add(1, std::memory_order_release);",
              flag + """
     const u64 epoch = registry_generation.fetch_add(1, std::memory_order_release) + 1;
-    if (elden_registry) elden_registry->epochs.Change(image.info.guest_address, image.info.guest_size, epoch);""")
+    if (elden_registry) elden_registry->epochs.Change(image.info.guest_address, image.info.guest_size, epoch);
+    if (spider_set_epochs) spider_set_epochs->Change(image.info.guest_address, image.info.guest_size, epoch);""")
     edit("texture_cache.cpp", "                             BachataCompat::SpiderMan()} {",
-         "                             BachataCompat::SpiderMan()} {\n"
-         "    if (BachataCompat::EldenRing()) elden_registry = std::make_unique<EldenRegistry>();")
+         """                             BachataCompat::SpiderMan()} {
+    if (BachataCompat::EldenRing()) elden_registry = std::make_unique<EldenRegistry>();
+    if (BachataCompat::SpiderMan()) {
+        const auto* setting = std::getenv("BB_SPIDERMAN_TEXTURE_SET_RANGES");
+        if (!setting || setting[0] != '0') {
+            spider_set_epochs = std::make_unique<EldenWorkload::ImageEpochs>();
+        }
+    }""")

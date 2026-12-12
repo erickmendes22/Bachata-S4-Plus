@@ -35,14 +35,14 @@ inline bool Driveclub() {""")
     scheduler = f"{renderer}/vk_scheduler.cpp"
     edit(scheduler_h, "    void Flush(SubmitInfo& info);",
          """    void Flush(SubmitInfo& info);
-    void BeginSpiderReadbackOverlap();
+    void BeginSpiderReadbackOverlap(bool prefix_enabled);
     void NoteSpiderDraw();
     void NoteSpiderFlip();
     void NoteSpiderSubmit();
     void NoteSpiderReadback(bool scene_image);
     bool CanStageSpiderScene() const;
     [[nodiscard]] bool SpiderOverlapEnabled() const noexcept {
-        return bool(spider_readback_overlap);
+        return spider_prefix_enabled;
     }
     void TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z, bool pass_boundary);""")
     # Scheduler owns the record-thread state and uses the same timeline for
@@ -51,9 +51,12 @@ inline bool Driveclub() {""")
          '#include <memory>\n#include "video_core/renderer_vulkan/vk_semaphore.h"\n'
          '#include "video_core/renderer_vulkan/vk_readback_overlap.h"')
     edit(scheduler_h, "    SubmitFunc on_submit{};",
-         "    SubmitFunc on_submit{};\n    std::unique_ptr<ReadbackOverlap> spider_readback_overlap;")
-    edit(scheduler, "void Scheduler::Flush(SubmitInfo& info) {", """void Scheduler::BeginSpiderReadbackOverlap() {
+         """    SubmitFunc on_submit{};
+    std::unique_ptr<ReadbackOverlap> spider_readback_overlap;
+    bool spider_prefix_enabled{};""")
+    edit(scheduler, "void Scheduler::Flush(SubmitInfo& info) {", """void Scheduler::BeginSpiderReadbackOverlap(bool prefix_enabled) {
     spider_readback_overlap = std::make_unique<ReadbackOverlap>();
+    spider_prefix_enabled = prefix_enabled;
 }
 
 void Scheduler::NoteSpiderDraw() {
@@ -65,11 +68,11 @@ void Scheduler::NoteSpiderFlip() {
 }
 
 void Scheduler::NoteSpiderSubmit() {
-    if (spider_readback_overlap) spider_readback_overlap->Submitted();
+    if (spider_prefix_enabled) spider_readback_overlap->Submitted();
 }
 
 void Scheduler::NoteSpiderReadback(bool scene_image) {
-    if (spider_readback_overlap) {
+    if (spider_prefix_enabled) {
         spider_readback_overlap->ReadbackBoundary(spider_readback_overlap->GuestFrame(), scene_image);
     }
 }
@@ -101,7 +104,7 @@ void Scheduler::Flush(SubmitInfo& info) {""")
          """    scheduler.SetDrawPipeDrain([this]{liverpool->DrainDrawQueue();});
     if (BachataCompat::SpiderMan()) {
         const auto* overlap = std::getenv("BB_SPIDERMAN_READBACK_OVERLAP");
-        if (!overlap || overlap[0] != '0') scheduler.BeginSpiderReadbackOverlap();
+        scheduler.BeginSpiderReadbackOverlap(!overlap || overlap[0] != '0');
     }""")
     edit(raster, '    scheduler.SetSubmitCallback([this](Vulkan::SubmitInfo& info) {',
          '    scheduler.SetSubmitCallback([this](Vulkan::SubmitInfo& info) {\n        scheduler.NoteSpiderSubmit();')

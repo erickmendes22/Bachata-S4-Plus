@@ -214,6 +214,7 @@ struct Metadata {std::function<void()>interleave;void Write(VAddr,u64){}void Unm
 struct TextureCache {
     struct Registry { ImagePageOwners page_owners; struct Epoch { void Change(VAddr, u64, u64) { assert(false); } } epochs; };
     Registry* elden_registry{};
+    decltype(Registry::epochs)* spider_set_epochs{};
  enum class BindingType{Texture,Storage,RenderTarget,DepthTarget};
  struct ImageDesc{ImageInfo info;ImageViewInfo view_info;BindingType type=BindingType::Texture;};
  struct ViewMemo{};

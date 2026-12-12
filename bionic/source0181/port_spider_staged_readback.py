@@ -80,44 +80,42 @@ def apply(root: Path) -> None:
     }
     if (BachataCompat::Order1886() && cs.pgm_hash==0x7b1b18c9ULL) buffer_cache.RecordOrderSunCopies();""")
     edit("texture_cache/texture_cache.h", "    void ProcessDownloadImages();",
-         "    void PrepareSpiderSceneReadback();\n    void ProcessDownloadImages();")
+         """    void PrepareSpiderSceneReadback();
+    std::optional<u64> StageSpiderFenceReadback();
+    void ProcessDownloadImages();""")
     edit("texture_cache/texture_cache.h", "    bool DeferredImageReadbackEnabled() const;",
          """    struct SpiderSceneReadback {
         Vulkan::StagingBufferRef staging{};
         u64 image_uid{}, backing_uid{}, tick{}, mapping_generation{};
     } spider_scene_readback;
+    std::optional<u64> StageSpiderSceneCopy(bool early);
     void ReleaseSpiderSceneReadback();
+    void ProcessSpiderLinearDownloads();
     bool DeferredImageReadbackEnabled() const;""")
     edit(cache, "TextureCache::~TextureCache() {", "TextureCache::~TextureCache() {\n    ReleaseSpiderSceneReadback();")
-    edit(cache, "void TextureCache::ProcessDownloadImages() {", STAGING + "\nvoid TextureCache::ProcessDownloadImages() {")
-    edit(cache, """            const auto& image = slot_images[id];
+    edit(cache, "void TextureCache::ProcessDownloadImages() {",
+         STAGING + "\n" + LINEAR_DOWNLOAD + "\nvoid TextureCache::ProcessDownloadImages() {")
+    edit(cache, "                       spider || BachataCompat::EldenRing() || BachataCompat::Driveclub();",
+         "                       BachataCompat::EldenRing() || BachataCompat::Driveclub();")
+    edit(cache, """    std::unique_lock lk{download_images_mutex};
+    if(!batch) {""", """    std::unique_lock lk{download_images_mutex};
+    if (spider) {
+        ProcessSpiderLinearDownloads();
+        return;
+    }
+    if(!batch) {""")
+    edit(cache, """    if (spider && !download_images.empty()) {
+        const bool scene = std::ranges::any_of(download_images, [&](ImageId id) {
+            const auto& image = slot_images[id];
             const auto& info = image.info;
             return image.SafeToDownload() && info.pixel_format == vk::Format::eR16Unorm &&
                    info.size == Extent3D{256, 128, 1} && info.pitch == 256 &&
                    info.resources == SubresourceExtent{} && info.num_samples == 1 &&
-                   !info.props.is_tiled;""", """            return IsSpiderSceneReadbackImage(slot_images[id]);""")
-    edit(cache, """        SynchronizeAliasDownload(image_id);
-        if(!image.SafeToDownload()) continue;
-        const bool exposure""", """        SynchronizeAliasDownload(image_id);
-        if(!image.SafeToDownload()) continue;
-        const auto& staged = spider_scene_readback;
-        if (spider && staged.staging.buffer && IsSpiderSceneReadbackImage(image) &&
-            staged.image_uid == image.image_uid && staged.backing_uid == image.backing->backing_uid &&
-            runtime.SpiderReadbackUnchanged(staged.backing_uid)) {
-            // The draw prefix already includes the copy. Publish its bytes before the guest fence.
-            scheduler.Wait(staged.tick);
-            staged.staging.Invalidate();
-            if (Core::Memory::Instance()->TryWriteBackingAtGeneration(
-                    image.info.guest_address, staged.staging.mapped, staged.staging.size,
-                    staged.mapping_generation)) continue;
-        }
-        const bool exposure""")
-    edit(cache, """    elden_exposure_downloads.clear();
-    flush();""", """    elden_exposure_downloads.clear();
-    ReleaseSpiderSceneReadback();
-    flush();""")
-    edit(cache, "        runtime.DownloadImage(&image,staging.buffer,std::span{&region,1});",
-         "        runtime.DownloadImage(&image, staging.buffer, std::span{&region, 1}, spider);")
+                   !info.props.is_tiled;
+        });
+        scheduler.NoteSpiderReadback(scene);
+    }
+""", "")
 
 
 STAGING = r'''static bool IsSpiderSceneReadbackImage(const Image& image) {
@@ -127,29 +125,47 @@ STAGING = r'''static bool IsSpiderSceneReadbackImage(const Image& image) {
            info.pitch == 256 && info.resources == SubresourceExtent{} && info.num_samples == 1;
 }
 
-void TextureCache::PrepareSpiderSceneReadback() {
-    if (!readback_linear_images || !scheduler.CanStageSpiderScene()) return;
+static bool SpiderFenceReadbackEnabled() {
     static const bool enabled = [] {
-        const auto* option = std::getenv("BB_SPIDERMAN_EARLY_LINEAR_COPY");
         const auto* fences = std::getenv("BB_SPIDERMAN_LINEAR_FENCE");
         const auto* async_fences = std::getenv("BB_ASYNC_FENCES");
-        return (!option || option[0] != '0') && (!fences || fences[0] != '0') &&
-               (!async_fences || async_fences[0] != '1');
+        return (!fences || fences[0] != '0') && (!async_fences || async_fences[0] != '1');
     }();
-    if (!enabled) return;
+    return enabled;
+}
 
+void TextureCache::PrepareSpiderSceneReadback() {
+    static const bool enabled = [] {
+        const auto* option = std::getenv("BB_SPIDERMAN_EARLY_LINEAR_COPY");
+        return !option || option[0] != '0';
+    }();
+    if (enabled) StageSpiderSceneCopy(true);
+}
+
+std::optional<u64> TextureCache::StageSpiderFenceReadback() {
+    return StageSpiderSceneCopy(false);
+}
+
+std::optional<u64> TextureCache::StageSpiderSceneCopy(bool early) {
+    if (!readback_linear_images || !scheduler.CanStageSpiderScene() ||
+        !SpiderFenceReadbackEnabled()) return {};
     std::scoped_lock image_lock{mutex};
     std::scoped_lock downloads{download_images_mutex};
-    if (download_images.size() != 1 || spider_scene_readback.staging.buffer) return;
+    if (download_images.size() != 1 || (early && spider_scene_readback.staging.buffer)) return {};
     const auto id = *download_images.begin();
-    SynchronizeAliasDownload(id);
     auto& image = slot_images[id];
-    if (!IsSpiderSceneReadbackImage(image)) return;
+    if (!IsSpiderSceneReadbackImage(image)) return {};
     constexpr u64 bytes = 256 * 128 * sizeof(u16);
     auto* memory = Core::Memory::Instance();
     const auto generation = memory->MappingGeneration();
     if (image.info.guest_size < bytes ||
-        memory->ClampGpuRangeSize(image.info.guest_address, bytes) != bytes) return;
+        (generation & 1) || memory->ClampGpuRangeSize(image.info.guest_address, bytes) != bytes) return {};
+    const auto& staged = spider_scene_readback;
+    if (staged.staging.buffer && staged.tick < scheduler.CurrentTick() &&
+        staged.mapping_generation == generation && staged.image_uid == image.image_uid &&
+        staged.backing_uid == image.backing->backing_uid &&
+        runtime.SpiderReadbackUnchanged(staged.backing_uid)) return staged.tick;
+    ReleaseSpiderSceneReadback();
     auto staging = runtime.GetStagingPool().Request(bytes, MemoryType::HostCached, 16, true);
     const vk::BufferImageCopy region{
         .bufferOffset = staging.offset,
@@ -160,6 +176,7 @@ void TextureCache::PrepareSpiderSceneReadback() {
     const u64 backing_uid = image.backing->backing_uid;
     runtime.WatchSpiderReadback(backing_uid);
     spider_scene_readback = {staging, image.image_uid, backing_uid, scheduler.CurrentTick(), generation};
+    return spider_scene_readback.tick;
 }
 
 void TextureCache::ReleaseSpiderSceneReadback() {
@@ -167,5 +184,92 @@ void TextureCache::ReleaseSpiderSceneReadback() {
     runtime.WatchSpiderReadback(0);
     runtime.GetStagingPool().FreeDeferred(spider_scene_readback.staging);
     spider_scene_readback = {};
+}
+'''
+
+
+LINEAR_DOWNLOAD = r'''// The title's fallback groups share one allocation and one completion wait.
+// Both the texture registry and download list are owned by the caller.
+void TextureCache::ProcessSpiderLinearDownloads() {
+    auto* memory = Core::Memory::Instance();
+    const auto& staged = spider_scene_readback;
+    if (download_images.size() == 1 && staged.staging.buffer) {
+        auto& image = slot_images[*download_images.begin()];
+        if (IsSpiderSceneReadbackImage(image) && staged.image_uid == image.image_uid &&
+            staged.backing_uid == image.backing->backing_uid &&
+            runtime.SpiderReadbackUnchanged(staged.backing_uid)) {
+            scheduler.NoteSpiderReadback(true);
+            scheduler.Wait(staged.tick);
+            staged.staging.Invalidate();
+            if (memory->TryWriteBackingAtGeneration(image.info.guest_address,
+                    staged.staging.mapped, staged.staging.size, staged.mapping_generation)) {
+                download_images.clear();
+                ReleaseSpiderSceneReadback();
+                return;
+            }
+        }
+    }
+    ReleaseSpiderSceneReadback();
+
+    constexpr u64 alignment = 16;
+    constexpr u64 max_batch_bytes = 16 * 1024 * 1024;
+    struct Copy {
+        ImageId id;
+        u64 offset;
+        u64 size;
+    };
+    std::array<Copy, 64> pending;
+    u32 count = 0;
+    u64 batch_bytes = 0;
+    const auto flush = [&] {
+        if (!count) return;
+        const auto copies = std::span(pending).first(count);
+        scheduler.NoteSpiderReadback(std::ranges::any_of(copies, [&](const Copy& copy) {
+            return IsSpiderSceneReadbackImage(slot_images[copy.id]);
+        }));
+        auto& pool = runtime.GetStagingPool();
+        const auto staging = pool.Request(batch_bytes, MemoryType::HostCached, alignment, true);
+        for (const auto& copy : copies) {
+            auto& image = slot_images[copy.id];
+            const auto& info = image.info;
+            const vk::BufferImageCopy region{
+                .bufferOffset = staging.offset + copy.offset,
+                .bufferRowLength = info.pitch,
+                .bufferImageHeight = info.size.height,
+                .imageSubresource = {info.props.is_depth ? vk::ImageAspectFlagBits::eDepth
+                                                       : vk::ImageAspectFlagBits::eColor,
+                                     0, 0, info.resources.layers},
+                .imageExtent = {info.size.width, info.size.height, info.size.depth},
+            };
+            runtime.DownloadImage(&image, staging.buffer, std::span{&region, 1}, true);
+        }
+        scheduler.Finish();
+        staging.Invalidate();
+        for (const auto& copy : copies) {
+            const auto address = slot_images[copy.id].info.guest_address;
+            memory->TryWriteBacking(std::bit_cast<u8*>(address), staging.mapped + copy.offset,
+                                    copy.size);
+        }
+        pool.FreeDeferred(staging);
+        count = 0;
+        batch_bytes = 0;
+    };
+    for (const auto id : download_images) {
+        auto& image = slot_images[id];
+        if (!image.SafeToDownload()) continue;
+        const auto& info = image.info;
+        const u64 bytes = u64(info.pitch) * info.size.height * info.size.depth *
+                          info.resources.layers * (info.num_bits / 8);
+        if (!bytes || bytes > info.guest_size) continue;
+        if (count == pending.size() ||
+            Common::AlignUp(batch_bytes, alignment) + bytes > max_batch_bytes) {
+            flush();
+        }
+        const u64 offset = Common::AlignUp(batch_bytes, alignment);
+        pending[count++] = {id, offset, bytes};
+        batch_bytes = offset + bytes;
+    }
+    flush();
+    download_images.clear();
 }
 '''

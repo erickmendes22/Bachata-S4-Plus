@@ -18,10 +18,11 @@ struct ImageEpochs {
         if (last-first>=Limit) {wide_epoch=epoch;return;}
         for(auto page=first;page<=last;++page) epochs[page%Limit]=epoch;
     }
-    constexpr std::uint64_t Get(std::uint64_t address,std::uint64_t size,std::uint64_t global) const {
+    constexpr std::uint64_t Get(std::uint64_t address,std::uint64_t size,std::uint64_t global,
+                                std::uint64_t max_regions=8) const {
         if (!Valid(address,size)) return global;
         const auto first=address>>Shift,last=(address+size-1)>>Shift;
-        if(last-first>=8) return global;
+        if(last-first>=max_regions) return global;
         auto epoch=wide_epoch;
         for(auto page=first;page<=last;++page) epoch=std::max(epoch,epochs[page%Limit]);
         return epoch;
