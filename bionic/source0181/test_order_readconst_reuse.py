@@ -14,7 +14,7 @@ import shlex
 import subprocess
 import tempfile
 
-from test_order_readconst_pool import block
+from test_order_readconst_pool import block, retail_stream_state
 
 
 PAGE_MANAGER = r'''
@@ -75,6 +75,7 @@ PROGRAM = r'''
 #include <utility>
 #include <vector>
 #include <sys/mman.h>
+#include "common/bachata_title_ids.h"
 #include "common/types.h"
 #include "core/memory_map_generation.h"
 #if __has_include("video_core/buffer_cache/bachata_copy_pool.h")
@@ -391,6 +392,7 @@ struct Binding {const VideoCore::Buffer*buffer{};u64 offset{},size{};bool snapsh
 struct Binder {
     const Instance&instance;Scheduler&scheduler;Runtime&runtime;Core::MemoryManager*memory;
     VideoCore::BufferCache&buffer_cache;std::unique_ptr<OrderReadConstArena>order_readconst_arena;
+    @STREAM_STATE@
     Binder(const Instance&i,Scheduler&s,Runtime&r,Core::MemoryManager&m,VideoCore::BufferCache&c)
         :instance(i),scheduler(s),runtime(r),memory(&m),buffer_cache(c){}
     Binding Bind(VAddr address,u64 requested,Desc desc={}){
@@ -400,6 +402,8 @@ struct Binder {
         if(!size)return {};
         const bool readconst=desc.buffer_type==Shader::BufferType::ReadConst;
         const u64 alignment=instance.StorageMinAlignment();
+        auto& texture_cache=buffer_cache.texture_cache;
+        ++retail_stream_draw;
 @SELECTION@
         return {buffer,offset,size,pooled.buffer!=nullptr};
     }
@@ -652,8 +656,10 @@ def main() -> None:
     assert cache_h.index(upload_member) > private_start
     assert "#include <atomic>" in cache_h and threshold_assert in raster
     assert "cpu_upload_bytes.load(std::memory_order_relaxed)" in cache_h
+    profile = read("common/bachata_compat_profile.h")
     values = {
-        "POLICY": block(read("common/bachata_compat_profile.h"), "inline bool Order1886()"),
+        "POLICY": block(profile, "inline bool Order1886()") + "\n" +
+                  block(profile, "inline bool SpiderMan()"),
         "PHYSICAL": block(memory_h, "bool HasPhysicalBacking("),
         "MEMORY": "template<class F>\n"+block(memory,"bool VisitPhysicalSpans(")+"\n"+"\n".join(block(memory, marker) for marker in (
             "void MemoryManager::CopySparseMemory(", "void MemoryManager::WriteSparseBacking(",
@@ -695,6 +701,7 @@ def main() -> None:
         "METRICS": threshold_assert + "\n" + block(raster, "struct OrderReadConstReuseWindow") + ";\n" +
                    block(raster, "struct OrderReadConstReuseSample") + ";",
         "BOUND": bound, "SELECTION": selection,
+        "STREAM_STATE": retail_stream_state(read("video_core/renderer_vulkan/vk_rasterizer.h")),
     }
     if "bool SotcStagingLargePow2()" in pool:
         values["POOL"] = block(pool, "bool SotcStagingLargePow2()") + "\n" + values["POOL"]
@@ -725,7 +732,7 @@ def main() -> None:
         def run(label: str, text: str, *, android: bool = True,
                 negative: bool = False, only: str = "") -> None:
             write(label + ".cpp", text)
-            command = compiler + (["-D__ANDROID__"] if android else []) + [
+            command = compiler + (["-D__ANDROID__", "-DENABLE_BACHATA_RUNTIME"] if android else []) + [
                 str(temp / (label + ".cpp")), "-o", str(temp / label)]
             subprocess.run(command, check=True)
             result = subprocess.run([str(temp / label)] + ([only] if only else []),

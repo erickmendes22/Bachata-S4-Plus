@@ -27,6 +27,15 @@ def block(text: str, marker: str) -> str:
     raise AssertionError("Unclosed source block: " + marker)
 
 
+def retail_stream_state(header: str) -> str:
+    members = [
+        line.strip() for line in header.splitlines()
+        if "retail_stream_bindings{};" in line or "retail_stream_draw{};" in line
+    ]
+    assert len(members) == 2
+    return block(header, "struct RetailStreamBinding") + ";\n" + "\n".join(members)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
@@ -141,6 +150,7 @@ def main() -> None:
 #if __has_include("video_core/renderer_vulkan/bachata_staging_classes.h")
 #include "video_core/renderer_vulkan/bachata_staging_classes.h"
 #endif
+#include "common/bachata_title_ids.h"
 using u8=uint8_t; using u32=uint32_t; using u64=uint64_t; using VAddr=u64;
 bool forbid_allocations{};
 [[gnu::noinline]] void* operator new(std::size_t size) {
@@ -206,6 +216,8 @@ struct MemoryManager {
     std::vector<u8> guest=std::vector<u8>(9_MB+4096);
     bool readable{true}, unmapped{}, forbid_copy{};
     u64 copies{},copied_bytes{};
+    u64 mapping_generation{2};
+    u64 MappingGeneration()const{return mapping_generation;}
     VAddr Base()const{return reinterpret_cast<VAddr>(guest.data());}
     int QueryProtection(VAddr address,void** begin,void** end,u32* prot) {
         *begin=guest.data(); *end=guest.data()+guest.size();
@@ -294,12 +306,22 @@ public:
 @NEW@
 struct Cache {
     bool gpu{};u64 obtains{};
+    bool return_stream{};
+    struct {
+        bool pending_readback{};
+        bool ResolveImageReadbacks(VAddr,u64,bool){return std::exchange(pending_readback,false);}
+    } texture_cache;
+    @STREAM_STATE@
     VideoCore::Buffer fallback;
     VideoCore::StreamBuffer stream;
     Cache(const Instance&i,Scheduler&s):fallback(i,0,4096,MemoryType::DeviceLocal),
         stream(i,s,MemoryType::HostUncached,16_MB){}
     bool IsRegionGpuModified(VAddr,u64){return gpu;}
-    auto ObtainBuffer(VAddr,u64,bool,bool){++obtains;return std::pair{&fallback,u64{0}};}
+    auto ObtainBuffer(VAddr,u64,bool,bool){
+        ++obtains;
+        return std::pair<VideoCore::Buffer*,u64>{
+            return_stream ? &stream : &fallback, return_stream ? obtains * 256 : 0};
+    }
     VideoCore::StreamBuffer&GetStreamBuffer(){return stream;}
 };
 struct Runtime {StagingBufferPool&pool;StagingBufferPool&GetStagingPool(){return pool;}};
@@ -307,10 +329,12 @@ struct Desc {bool used_as_readconst{true},is_written{},is_formatted{};};
 struct Binding {const VideoCore::Buffer* buffer;u64 offset;};
 Binding Select(const Instance&instance,Core::MemoryManager*memory,Runtime&runtime,
                Scheduler&scheduler,Cache&buffer_cache,Desc desc,VAddr address,u64 size,
-               std::unique_ptr<OrderReadConstArena>& order_readconst_arena) {
+               std::unique_ptr<OrderReadConstArena>& order_readconst_arena, bool readconst=true) {
     OrderReadConstRecordScope readconst_recording{order_readconst_arena, runtime.GetStagingPool()};
     const struct {VAddr base_address;} vsharp{address};
-    const bool readconst=true;
+    auto& texture_cache=buffer_cache.texture_cache;
+    auto& retail_stream_bindings=buffer_cache.retail_stream_bindings;
+    const u64 retail_stream_draw=buffer_cache.retail_stream_draw;
     const u64 alignment=instance.StorageMinAlignment();
 @SELECTION@
     return {buffer,offset};
@@ -605,18 +629,52 @@ void CostWindowTest() {
     assert(cost_logs[1][3]==1&&cost_logs[1][4]==256&&cost_logs[1][5]==350&&cost_logs[1][6]==200);
     std::cout<<"ORDER_READCONST_COST_WINDOW first/2s/aggregates=PASS\n";
 }
+void SharedStreamSelectionTest() {
+#ifndef __ANDROID__
+    assert(!BachataCompat::SpiderMan());
+#else
+    assert(BachataCompat::SpiderMan());
+    Instance instance;Scheduler scheduler;StagingBufferPool pool(instance,scheduler);
+    Runtime runtime{pool};Cache cache(instance,scheduler);Core::MemoryManager memory;
+    std::unique_ptr<OrderReadConstArena> arena;
+    cache.return_stream=true;
+    cache.retail_stream_draw=1;
+    const Desc desc{.used_as_readconst=false};
+    const auto bind=[&] {
+        return Select(instance,&memory,runtime,scheduler,cache,desc,memory.Base(),512,arena,false);
+    };
+    const auto first=bind();
+    assert(first.buffer==&cache.stream && bind().offset==first.offset && cache.obtains==1);
+    ++cache.retail_stream_draw;
+    assert(bind().offset!=first.offset && cache.obtains==2);
+    memory.mapping_generation+=2;
+    bind();assert(cache.obtains==3);
+    cache.texture_cache.pending_readback=true;
+    bind();assert(cache.obtains==4);
+    cache.gpu=true;
+    bind();assert(cache.obtains==5);
+    cache.gpu=false;
+    ++memory.mapping_generation;
+    bind();bind();assert(cache.obtains==7);
+    std::cout<<"RETAIL_STREAM_SELECTION same-draw/mapping/readback/GPU-authority=PASS\n";
+#endif
+}
 int main(int argc,char**) {
     if(argc>1){LifetimeTest();PreconsumeLifetimeTest();RecordingScopeTest();AllocationExceptionTest();NoAllocationCleanupTest();return 0;}
     ByteAndAllocationTest();LifetimeTest();PreconsumeLifetimeTest();RecordingScopeTest();
     AllocationExceptionTest();NoAllocationCleanupTest();GuardsAndSelectionTest();CostWindowTest();
+    Common::ElfInfo::Instance().serial="CUSA02299";
+    SharedStreamSelectionTest();
 }
 '''
     values = {
-        "POLICY": block(profile, "inline bool Order1886()"),
+        "POLICY": block(profile, "inline bool Order1886()") + "\n" +
+                  block(profile, "inline bool SpiderMan()"),
         "CACHE_LIMIT": cache_limit_interface,
         "STREAM": stream_methods, "POOL": pool_methods,
         "COST": costs, "OLD": old, "NEW": new, "SELECTION": selection,
         "ARENA": arena, "SCOPE": scope, "WAIT": block(scheduler, "void Scheduler::Wait(u64 tick)"),
+        "STREAM_STATE": retail_stream_state(rasterizer_h),
     }
     source = template
     for name, value in values.items():
@@ -632,7 +690,7 @@ int main(int argc,char**) {
             command = compiler + ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror",
                                   "-I", str(src), str(path), "-o", str(exe)]
             if android:
-                command.append("-D__ANDROID__")
+                command.extend(["-D__ANDROID__", "-DENABLE_BACHATA_RUNTIME"])
             subprocess.run(command, check=True)
             result = subprocess.run([str(exe)] + (["lifetime"] if lifetime_only else []),
                                     capture_output=True, text=True)
