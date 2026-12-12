@@ -20,6 +20,15 @@ scatter = hle[hle.index("static bool ExecuteEldenScatterCopy("):
 assert scatter.index("ValidateDisjointWrites") < scatter.index("CoalesceCpuRanges") < \
     scatter.index("textures.InvalidateScatterDestination")
 assert "!textures.HasImageOrMetadataInRange(address, size)" in scatter
+fallback = rasterizer[rasterizer.index("std::pair<u32, u64> Rasterizer::BoundEldenCopyDestination("):
+                      rasterizer.index("void Rasterizer::BindBuffers(")]
+assert "FindSlot(active, parameter_words, false)" in fallback
+assert "FindSlot(active, destination_words, true)" in fallback
+assert fallback.index("IsRegionGpuModified(address, bytes)") < fallback.index("scheduler.Finish()")
+assert "TryReadBacking(address, table.data(), bytes)" in fallback
+assert "ClampGpuRangeSize(output.base_address, written) != written" in fallback
+assert "const bool use_copy_range = copy_bytes && slot == copy_slot;" in rasterizer
+assert "const u64 mapped = use_copy_range ? copy_bytes" in rasterizer
 
 code = r'''
 #include "video_core/texture_cache/surface_metadata.h"
@@ -209,6 +218,12 @@ static void EldenScatter() {
     using namespace Vulkan::EldenCopy;
     static_assert(MatchesCode(ShaderCode));
     static_assert(!MatchesCode(std::span{ShaderCode}.first(19)));
+    constexpr u32 oversized = 560000000;
+    constexpr std::array<u32, 6> parameters{40, 4, 127, 2000, 32, 511};
+    static_assert(DestinationRecords(parameters, 256, oversized, 3) == 2256);
+    static_assert(DestinationRecords(parameters, 0, oversized, 3) == oversized);
+    constexpr std::array<u32, 3> overflow{~0u, 0, 63};
+    static_assert(DestinationRecords(overflow, 64, oversized, 3) == oversized);
     auto altered = ShaderCode;
     altered[7] ^= 1;
     assert(!MatchesCode(altered));

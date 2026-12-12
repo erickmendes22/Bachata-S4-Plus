@@ -87,6 +87,131 @@ void TextureCache::InvalidateScatterDestination(VAddr address, size_t size) {
     bool HasImageOrMetadataInRange(VAddr address, size_t size);"""))
 
 
+def apply_destination_bound(root: Path) -> None:
+    renderer = root / "src/video_core/renderer_vulkan"
+    declarations = renderer / "vk_rasterizer.h"
+    text = declarations.read_text()
+    binding = "    void BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,"
+    if text.count(binding) != 1:
+        raise ValueError("Elden scatter fallback declaration changed")
+    declarations.write_text(text.replace(binding, """    std::pair<u32, u64> BoundEldenCopyDestination(const Shader::Info& stage);
+""" + binding))
+    rasterizer = renderer / "vk_rasterizer.cpp"
+    text = rasterizer.read_text()
+    header = '#include "video_core/renderer_vulkan/vk_rasterizer.h"'
+    binding = "void Rasterizer::BindBuffers(const Shader::Info& stage,"
+    if text.count(header) != 1 or text.count(binding) != 1:
+        raise ValueError("Elden scatter fallback definition changed")
+    text = text.replace(header, header + '\n#include "video_core/renderer_vulkan/elden_copy.h"')
+    text = text.replace(binding, BOUND_DESTINATION + "\n\n" + binding)
+    start = text.index(binding)
+    end = text.index("\n}", start)
+    bind = text[start:end]
+    anchor = "    for (const auto& desc : stage.buffers) {"
+    assert bind.count(anchor) == 1
+    bind = bind.replace(anchor, """    const auto [copy_slot, copy_bytes] = BoundEldenCopyDestination(stage);
+""" + anchor)
+    anchor = """            const u64 mapped = vsharp.base_address
+                ? ((readconst || shadow || order_readconst) ? memory->ClampGpuRangeSize(vsharp.base_address, vsharp.GetSize())
+                                        : memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize())) : 0;"""
+    if bind.count(anchor) != 1:
+        raise ValueError("Elden scatter fallback range selection changed")
+    bind = bind.replace(anchor, """            const bool use_copy_range = copy_bytes && slot == copy_slot;
+            const u64 declared = use_copy_range ? copy_bytes : vsharp.GetSize();
+            const u64 mapped = use_copy_range ? copy_bytes :
+                vsharp.base_address ? ((readconst || shadow || order_readconst)
+                    ? memory->ClampGpuRangeSize(vsharp.base_address, vsharp.GetSize())
+                    : memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize())) : 0;""")
+    bind = bind.replace("if (size != vsharp.GetSize()) {", "if (size != declared) {", 1)
+    bind = bind.replace("                                    vsharp.GetSize(),size,stage.pgm_hash,n);",
+                        "                                    declared,size,stage.pgm_hash,n);", 1)
+    rasterizer.write_text(text[:start] + bind + text[end:])
+
+
+BOUND_DESTINATION = r'''
+// Bound the compute fallback with the destination indices of the exact Port shader.
+// This is only used if the dispatch could not be replaced by exact Vulkan copies.
+std::pair<u32, u64> Rasterizer::BoundEldenCopyDestination(const Shader::Info& stage) {
+    if (stage.pgm_hash != EldenCopy::ShaderHash || !BachataCompat::EldenRing() ||
+        stage.buffers.size() > Shader::NUM_BUFFERS || stage.user_data.size() < 12) return {};
+    const auto& cs = liverpool->GetCsRegs();
+    const auto code = AmdGpu::GetParams(cs).code;
+    if (!std::ranges::equal(code, EldenCopy::ShaderCode) || cs.start_x || cs.start_y ||
+        cs.start_z || !cs.dim_x || !cs.dim_y || !cs.dim_z) return {};
+
+    std::array<u32, 4> parameter_words{}, destination_words{};
+    std::copy_n(stage.user_data.begin() + EldenCopy::ParameterSgpr, 4, parameter_words.begin());
+    std::copy_n(stage.user_data.begin() + EldenCopy::DestinationSgpr, 4, destination_words.begin());
+    std::array<EldenCopy::BoundDescriptor, Shader::NUM_BUFFERS> bindings{};
+    for (u32 index = 0; index < stage.buffers.size(); ++index) {
+        const auto& resource = stage.buffers[index];
+        if (resource.IsSpecial() || !resource.is_formatted) continue;
+        const auto sharp = stage.order_sharps.GetBuffer(stage, resource);
+        bindings[index] = {std::bit_cast<std::array<u32, 4>>(sharp), true, resource.is_written};
+    }
+    const auto active = std::span{bindings}.first(stage.buffers.size());
+    const u32 parameter_slot = EldenCopy::FindSlot(active, parameter_words, false);
+    const u32 destination_slot = EldenCopy::FindSlot(active, destination_words, true);
+    if (parameter_slot == EldenCopy::InvalidSlot || destination_slot == EldenCopy::InvalidSlot) return {};
+    const auto input = std::bit_cast<AmdGpu::Buffer>(parameter_words);
+    const auto output = std::bit_cast<AmdGpu::Buffer>(destination_words);
+    const auto linear = [](const AmdGpu::Buffer& buffer) {
+        return buffer.base_address && !(buffer.base_address & 3) && !buffer.swizzle_enable &&
+               !buffer.cache_swizzle && buffer.Valid();
+    };
+    const u32 stride = input.GetStride();
+    if (!linear(input) || !linear(output) || output.GetStride() != 4 ||
+        output.num_records < 0x04000000 || !EldenCopy::IsLinearU32Word(destination_words[3]) ||
+        !((stride == 12 && EldenCopy::IsLinearU32XYZWord(parameter_words[3])) ||
+          (stride == 4 && EldenCopy::IsLinearU32Word(parameter_words[3])))) return {};
+
+    u32 first = 0, groups = 1;
+    if (cs.settings.num_user_regs >= 13 && stage.user_data.size() >= 13) {
+        first = stage.user_data[12];
+    } else if (cs.settings.num_user_regs == 12 && cs.settings.tgid_enable) {
+        const std::array dimensions{cs.dim_x, cs.dim_y, cs.dim_z};
+        const auto axis = static_cast<u32>(std::countr_zero(u32(cs.settings.tgid_enable)));
+        if (axis >= dimensions.size()) return {};
+        groups = dimensions[axis];
+    } else {
+        return {};
+    }
+    const u32 stride_words = stride / sizeof(u32);
+    if (!EldenCopy::FitsParameterWindow(first, groups, input.num_records, stride_words)) return {};
+    const u64 parameter_offset = u64(first) * stride;
+    const VAddr address = input.base_address + parameter_offset;
+    const u32 words = (groups - 1) * stride_words + 3;
+    const u64 bytes = u64(words) * sizeof(u32);
+    if (memory->ClampGpuRangeSize(address, bytes) != bytes) return {};
+
+    std::vector<u32> table(words);
+    texture_cache.ResolveImageReadbacks(address, bytes, true);
+    if (buffer_cache.IsRegionGpuModified(address, bytes)) {
+        const u64 input_bytes = u64(input.num_records) * stride;
+        if (input_bytes > 4_MB || input_bytes != input.GetSize() ||
+            memory->ClampGpuRangeSize(input.base_address, input_bytes) != input_bytes) return {};
+        const auto [buffer, offset] =
+            buffer_cache.ObtainBuffer(input.base_address, static_cast<u32>(input_bytes), false, true);
+        const auto scratch = runtime.GetStagingPool().Request(bytes, VideoCore::MemoryType::HostCached, 16);
+        const vk::BufferCopy copy{offset + parameter_offset, scratch.offset, bytes};
+        runtime.CopyBuffer(buffer, scratch.buffer, std::span{&copy, 1});
+        scheduler.Finish();
+        scratch.Invalidate();
+        std::memcpy(table.data(), scratch.mapped, bytes);
+    } else if (!memory->TryReadBacking(address, table.data(), bytes)) {
+        return {};
+    }
+
+    const u32 records = EldenCopy::DestinationRecords(table, cs.num_thread_x.full, output.num_records,
+                                                      stride_words);
+    const u64 written = u64(records) * sizeof(u32);
+    if (records >= output.num_records || EldenCopy::Overlaps(output.base_address, written, address, bytes) ||
+        memory->ClampGpuRangeSize(output.base_address, written) != written) return {};
+    return {destination_slot, written};
+}
+'''
+
+
 SCATTER = r'''
 static bool ExecuteEldenScatterCopy(const Shader::Info& info, const AmdGpu::ComputeProgram& cs,
                                     Rasterizer& rasterizer) {

@@ -632,10 +632,13 @@ def main() -> None:
                      bind.index("                const u64 offset_aligned")]
     mapped_end = bind.index("            const u64 bounded = std::min(mapped, limit);")
     null_binding = bind.index("else if (vsharp.base_address == 0 || bounded == 0 ||", mapped_end)
-    bound = bind[bind.index("            const bool readconst ="):
-                 bind.index("\n", mapped_end) + 1]
+    # This fixture exercises The Order's readconst path. The Elden-only override is absent.
+    bound = "            constexpr u64 copy_bytes = 0;\n"
+    bound += "            constexpr u32 copy_slot = 0, slot = 0;\n"
+    bound += bind[bind.index("            const bool readconst ="):
+                  bind.index("\n", mapped_end) + 1]
     bound += "            " + bind[null_binding + len("else "):
-                                   bind.index("                if (size != vsharp.GetSize())")]
+                                   bind.index("                if (size != declared)")]
     # This standalone size fixture models the normal binding after a ring miss.
     ring_guard = bound.index("else if (!BindDaedalusConstants")
     ring_fallback = bound.index("{", bound.index("alignment, binding, push_data", ring_guard))
