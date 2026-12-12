@@ -119,6 +119,10 @@ def main() -> None:
             apply_destination_bound(args.source.resolve())
             from port_retail_pipeline import apply as apply_retail_pipeline
             apply_retail_pipeline(args.source.resolve())
+            from port_shared_draw_queue import apply as apply_shared_draw_queue
+            apply_shared_draw_queue(args.source.resolve())
+            from port_shared_runtime import apply as apply_shared_runtime
+            apply_shared_runtime(args.source.resolve())
             print("REAL_SHADPS4_0181_CMAKE_REGISTRY_RECONCILED",source_registry["changedGroups"])
     except Exception as e:
         import traceback

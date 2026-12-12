@@ -19,7 +19,9 @@ struct PipelineCache::RetailPreparation {
         }
     };
     std::mutex mutex;
-    std::unordered_map<VAddr, std::shared_ptr<const Known>> known;
+    using Variants = std::vector<std::shared_ptr<const Known>>;
+    std::unordered_map<VAddr, std::shared_ptr<const Variants>> known;
+    size_t variant_count{};
     BachataPreparedSharps::Worker workers{4};
     BachataPreparedSharps::Worker scanner{1};
     u64 draws{},hits{};
@@ -68,9 +70,10 @@ bool RetailFetchMatches(const Shader::Info& info,std::span<const u32> code,bool 
     if(code.empty() || size_t(info.fetch_shader_sgpr_base)+2>info.user_data.size()) return false;
     VAddr address{};
     std::memcpy(&address,info.user_data.data()+info.fetch_shader_sgpr_base,sizeof(address));
-    std::vector<u32> live(code.size());
-    return Core::Memory::Instance()->TryReadBacking(address,live.data(),live.size()*4) &&
-           std::ranges::equal(live,code) && (!live_read ||
+    std::array<u32,1024> live;
+    if(code.size()>live.size()) return false;
+    return Core::Memory::Instance()->TryReadBacking(address,live.data(),code.size_bytes()) &&
+           std::memcmp(live.data(),code.data(),code.size_bytes())==0 && (!live_read ||
            std::memcmp(reinterpret_cast<const void*>(address),code.data(),code.size_bytes())==0);
 }
 bool RetailSafeSpecialization(const Shader::Info& info) {
@@ -95,18 +98,45 @@ void PipelineCache::RememberRetailStage(const Shader::ShaderParams& params,
     auto& prep=*retail_preparation;
     std::scoped_lock lock{prep.mutex};
     const auto it=prep.known.find(params.Base());
-    if(it!=prep.known.end() && it->second->module==module && it->second->permutation==perm &&
-       it->second->info.pgm_hash==params.hash && it->second->live_runtime==live.runtime_info &&
-       it->second->live_start==live.start && it->second->fetch_code==live.fetch_shader_data.captured_code) return;
+    if(it!=prep.known.end()) {
+        for(const auto& old:*it->second) {
+            if(old->module==module && old->permutation==perm &&
+               old->info.pgm_hash==params.hash && old->live_runtime==live.runtime_info &&
+               old->live_start==live.start && old->fetch_code==live.fetch_shader_data.captured_code)
+                return;
+        }
+    }
     auto k=std::make_shared<RetailPreparation::Known>(info,live,stored,module,perm);
     k->info.user_data={};k->info.params.reset();k->info.pgm_base=params.Base();
     k->info.flattened_ud_buf.clear();k->info.srt_guest_sources.clear();
     if(info.has_fetch_shader) {
         if(k->fetch_code.empty() || k->fetch_code.size()>1024) return;
     }
-    if(prep.known.size()>=4096 && it==prep.known.end()) prep.known.clear();
-    prep.known[params.Base()]=std::move(k);
+    // Readers keep their immutable list while the CP publishes a new version.
+    auto next=std::make_shared<RetailPreparation::Variants>();
+    next->push_back(std::move(k));
+    if(it!=prep.known.end()) {
+        prep.variant_count-=it->second->size();
+        for(const auto& old:*it->second) {
+            if(next->size()==16) break;
+            if(old->info.pgm_hash==params.hash && old->info.hw_stage==info.hw_stage &&
+               old->info.sw_stage==info.sw_stage) next->push_back(old);
+        }
+    }
+    if(prep.variant_count+next->size()>4096) {
+        prep.known.clear();
+        prep.variant_count=0;
+    }
+    prep.variant_count+=next->size();
+    prep.known[params.Base()]=std::move(next);
 }
+struct PipelineCache::RetailScratch {
+    struct Entry {
+        std::shared_ptr<const RetailPreparation::Known> owner;
+        std::unique_ptr<Shader::Info> info;
+    };
+    Entry vs, ps;
+};
 std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSubmission(
         std::span<const u32> words,const AmdGpu::Regs& regs) {
     if(!RetailPrepTitle() || EmulatorSettings.IsShaderCollect() || words.size()<32 || words.size()>262144) return {};
@@ -130,11 +160,7 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                     try {
                         // Private to one checkpoint. Retain the immutable owner so
                         // replacing a permutation cannot alias a recycled address.
-                        struct Scratch {
-                            std::shared_ptr<const RetailPreparation::Known> owner;
-                            std::unique_ptr<Shader::Info> info;
-                        };
-                        Scratch vs,ps;
+                        RetailScratch scratch;
                         auto& r=*begin_state;
                         u64 replay=prefix;
                         for(size_t p=first;p<end;) {
@@ -149,53 +175,8 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                                 r.stage_enable.raw==AmdGpu::ShaderStageEnable::VgtStages::Vs) {
                                 auto draw=std::make_shared<PreparedDraw>();
                                 draw->checksum=replay;
-                                Shader::Backend::Bindings bindings{};
-                                bool binding_match=true;
-                                for(auto hw:{HwStage::Fragment,HwStage::Vertex}) {
-                                    const auto sw=hw==HwStage::Fragment?SwStage::Fragment:SwStage::Vertex;
-                                    const auto* pgm=r.ProgramForStage(u32(hw));
-                                    if(!pgm || !pgm->Address<u32*>()) continue;
-                                    const auto base=pgm->Address<VAddr>();
-                                    std::shared_ptr<const RetailPreparation::Known> k;
-                                    {
-                                        std::scoped_lock lk{prep->mutex};
-                                        auto it=prep->known.find(base);
-                                        if(it!=prep->known.end()) k=it->second;
-                                    }
-                                    if(!k || k->info.hw_stage!=hw || k->info.sw_stage!=sw) continue;
-                                    auto& scratch=hw==HwStage::Fragment?ps:vs;
-                                    if(scratch.owner!=k) {
-                                        scratch.info=std::make_unique<Shader::Info>(k->info);
-                                        scratch.owner=k;
-                                    }
-                                    auto& info=*scratch.info;
-                                    // A failed speculative walker can leave partial words.
-                                    info.flattened_ud_buf.clear();
-                                    info.pgm_base=base;info.user_data=pgm->user_data;
-                                    auto* mem=Core::Memory::Instance();
-                                    const u64 gen=mem->MappingGeneration();
-                                    if(gen&1) continue;
-                                    Shader::SpeculativeSrtScope safe;
-                                    info.RefreshFlatBuf();
-                                    if(safe.Failed() || !RetailFetchMatches(info,k->fetch_code) || !RetailSafeSpecialization(info)) continue;
-                                    std::vector<AmdGpu::Buffer> vertex;
-                                    bool ok=true;
-                                    for(const auto& attr:k->spec.fetch_shader_data.attributes) {
-                                        AmdGpu::Buffer b{};
-                                        if(!RetailReadVertex(info,attr,b)) {ok=false;break;}
-                                        vertex.push_back(b);
-                                    }
-                                    if(!ok) continue;
-                                    const Shader::StageSpecialization spec(info,k->live_runtime,
-                                        profile,k->live_start,&k->spec.fetch_shader_data,vertex);
-                                    if(!k->spec.Matches(spec,true) || gen!=mem->MappingGeneration()) continue;
-                                    binding_match &= k->live_start==bindings;
-                                    info.AddBindings(bindings);
-                                    if(safe.Failed()) continue;
-                                    draw->stages[u32(sw)]={std::move(k),std::move(info.flattened_ud_buf),std::move(vertex),gen};
-                                }
+                                draw->complete=BuildRetailKey(*draw,r,scratch);
                                 if(std::ranges::any_of(draw->stages,[](const auto& s){return bool(s.known);})) {
-                                    draw->complete=binding_match && BuildRetailKey(*draw,r);
                                     std::scoped_lock lk{batch->mutex};
                                     if(p>=batch->consumed.load(std::memory_order_acquire) && batch->ready.size()<256)
                                         batch->ready.emplace(p,std::move(draw));
@@ -280,23 +261,75 @@ bool PipelineCache::TryRetailStage(const Shader::ShaderParams& params,const Shad
 
 // Same render target, blending, sample and runtime rules as the live path.
 // Workers own their register file and never touch live program or PSO maps.
-bool PipelineCache::BuildRetailKey(PreparedDraw& draw, const AmdGpu::Regs& regs) {
+bool PipelineCache::BuildRetailKey(PreparedDraw& draw, const AmdGpu::Regs& regs, RetailScratch& state) {
     if(regs.stage_enable.raw!=AmdGpu::ShaderStageEnable::VgtStages::Vs ||
        regs.num_interp>std::size(regs.ps_inputs)) return false;
     const auto& vs=draw.stages[u32(SwStage::Vertex)];
     const auto& fs=draw.stages[u32(SwStage::Fragment)];
-    if(!vs.known || !fs.known || !regs.stage_enable.IsStageEnabled(u32(HwStage::Fragment)) ||
-       !regs.stage_enable.IsStageEnabled(u32(HwStage::Vertex))) return false;
+    auto& prep=*retail_preparation;
     auto& key=draw.key;
     return BuildGraphicsKey(key,regs,instance,[&] {
-        for(const auto* stage:{&fs,&vs}) {
-            const auto& k=*stage->known;
+        Shader::Backend::Bindings bindings{};
+        for(auto hw:{HwStage::Fragment,HwStage::Vertex}) {
+            const auto sw=hw==HwStage::Fragment?SwStage::Fragment:SwStage::Vertex;
+            if(!regs.stage_enable.IsStageEnabled(u32(hw))) continue;
+            const auto* pgm=regs.ProgramForStage(u32(hw));
+            if(!pgm || !pgm->Address<u32*>()) continue;
+            const auto base=pgm->Address<VAddr>();
+            std::shared_ptr<const RetailPreparation::Variants> variants;
+            {
+                std::scoped_lock lk{prep.mutex};
+                auto it=prep.known.find(base);
+                if(it!=prep.known.end()) variants=it->second;
+            }
+            if(!variants) continue;
             Shader::RuntimeInfo runtime{};
-            DescribeStage(k.info.hw_stage,k.info.sw_stage,runtime,regs,key,{});
-            if(runtime!=k.live_runtime) return false;
+            DescribeStage(hw,sw,runtime,regs,key,{});
+            auto& scratch=hw==HwStage::Fragment?state.ps:state.vs;
+            for(auto k:*variants) {
+                if(k->info.hw_stage!=hw || k->info.sw_stage!=sw ||
+                   k->live_runtime!=runtime || k->live_start!=bindings) continue;
+                if(scratch.owner!=k) {
+                    scratch.info=std::make_unique<Shader::Info>(k->info);
+                    scratch.owner=k;
+                }
+                auto& info=*scratch.info;
+                // A failed speculative walker can leave partial words.
+                info.flattened_ud_buf.clear();
+                info.pgm_base=base;info.user_data=pgm->user_data;
+                auto* mem=Core::Memory::Instance();
+                const u64 gen=mem->MappingGeneration();
+                if(gen&1) continue;
+                Shader::SpeculativeSrtScope safe;
+                info.RefreshFlatBuf();
+                if(safe.Failed() || !RetailFetchMatches(info,k->fetch_code) || !RetailSafeSpecialization(info)) continue;
+                std::vector<AmdGpu::Buffer> vertex;
+                bool ok=true;
+                for(const auto& attr:k->spec.fetch_shader_data.attributes) {
+                    AmdGpu::Buffer b{};
+                    if(!RetailReadVertex(info,attr,b)) {ok=false;break;}
+                    vertex.push_back(b);
+                }
+                if(!ok) continue;
+                const Shader::StageSpecialization spec(info,k->live_runtime,
+                    profile,k->live_start,&k->spec.fetch_shader_data,vertex);
+                if(!k->spec.Matches(spec,true) || gen!=mem->MappingGeneration()) continue;
+                if(safe.Failed()) continue;
+                info.AddBindings(bindings);
+                draw.stages[u32(sw)]={std::move(k),std::move(info.flattened_ud_buf),std::move(vertex),gen};
+                break;
+            }
+        }
+        const auto* ps=regs.ProgramForStage(u32(HwStage::Fragment));
+        const bool has_ps=regs.stage_enable.IsStageEnabled(u32(HwStage::Fragment)) &&
+                          ps && ps->Address<VAddr>();
+        if(!vs.known || has_ps!=bool(fs.known)) return false;
+        for(const auto* stage:{&fs,&vs}) {
+            if(!stage->known) continue;
+            const auto& k=*stage->known;
             key.stage_hashes[u32(k.info.sw_stage)]=HashCombine(k.info.pgm_hash,k.permutation);
         }
-        key.mrt_mask=fs.known->info.mrt_mask;
+        key.mrt_mask=fs.known?fs.known->info.mrt_mask:0u;
         key.num_color_attachments=std::bit_width(key.mrt_mask);
         if(key.num_color_attachments>AmdGpu::NUM_COLOR_BUFFERS) return false;
         if(!instance.IsVertexInputDynamicState()) {
@@ -325,6 +358,13 @@ const GraphicsPipeline* PipelineCache::TryRetailPipeline() {
     if(generation&1) return nullptr;
     for(auto sw:{SwStage::Fragment,SwStage::Vertex}) {
         const auto& stage=draw.stages[u32(sw)];
+        if(!stage.known) {
+            if(sw!=SwStage::Fragment || pipeline->GetStages()[u32(sw)]) return nullptr;
+            const auto* ps=regs.ProgramForStage(u32(HwStage::Fragment));
+            if(regs.stage_enable.IsStageEnabled(u32(HwStage::Fragment)) &&
+               ps && ps->Address<VAddr>()) return nullptr;
+            continue;
+        }
         const auto& k=*stage.known;
         if(stage.generation!=generation || !regs.stage_enable.IsStageEnabled(u32(k.info.hw_stage)))
             return nullptr;

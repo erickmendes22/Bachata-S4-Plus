@@ -19,7 +19,8 @@ def apply(root):
     anchor = '    struct PreparedDraw;'
     edit(header, anchor, '''    struct PreparedDraw;
     const GraphicsPipeline* TryRetailPipeline();
-    bool BuildRetailKey(PreparedDraw&, const AmdGpu::Regs&);
+    struct RetailScratch;
+    bool BuildRetailKey(PreparedDraw&, const AmdGpu::Regs&, RetailScratch&);
     const Shader::RuntimeInfo& DescribeStage(Shader::HwStage, Shader::SwStage,
         Shader::RuntimeInfo&, const AmdGpu::Regs&, const GraphicsPipelineKey&, DrawIndirectParams);
 ''')

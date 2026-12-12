@@ -67,6 +67,8 @@ def main():
     cli.add_argument("--source", type=Path, required=True)
     src = (cli.parse_args().source / "src").resolve()
     verify(src)
+    from test_shared_port_runtime import check_runtime
+    check_runtime(src)
     discovery = (src / "shader_recompiler/ir/passes/resource_discover_pass.cpp").read_text()
     memory = (src / "core/memory.cpp").read_text()
     kernel = (src / "core/libraries/kernel/memory.cpp").read_text()

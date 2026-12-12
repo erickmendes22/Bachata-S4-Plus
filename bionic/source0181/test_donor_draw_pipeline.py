@@ -243,7 +243,7 @@ public:
     ~Liverpool(){
         DrainDrawQueue();
         if(draw_worker.joinable()){
-            draw_worker.request_stop();draw_cv.notify_all();draw_worker.join();
+            { std::scoped_lock lk{draw_mutex};draw_worker.request_stop(); } draw_cv.notify_all();draw_worker.join();
         }
     }
     bool OnDrawThread()const{return draw_owner==this;}
@@ -386,6 +386,21 @@ int main(){
         assert(cp.draw_worker.joinable());
         assert((renderer.ordered==std::vector<int>{21,22,23}));
         assert(renderer.prepared_after_write==81);
+        assert(cp.retail_publication);
+        renderer.observations.clear();
+        for (u32 i=0;i<8192;++i) {
+            cp.regs.reg_array[0]=i;
+            cp.MarkDrawWords(0,1);
+            renderer.live_words[0]=i+1;
+            cp.QueueDirectDraw("stress",nullptr,false,0);
+            if(i%127==0)cp.DrainDrawQueue();
+        }
+        cp.DrainDrawQueue();
+        assert(cp.recorded_draws.load()==cp.draw_head);
+        assert(renderer.observations.size()==8192);
+        for(u32 i=0;i<8192;++i) {
+            assert(renderer.observations[i].reg==i && renderer.observations[i].word==i+1);
+        }
     }
     for(const auto* serial:{"CUSA02299","CUSA18723","CUSA00093"}) {
         Common::ElfInfo::Instance().serial=serial;
