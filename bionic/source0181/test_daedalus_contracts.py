@@ -23,6 +23,24 @@ def main() -> None:
     assert "owned_buffers, has_ce_commands" in gfx
     assert "const auto packet = ReadPm4Packet(dcb)" in gfx
     assert "if (count <= 1)" in gfx
+    vk = src / "video_core/renderer_vulkan"
+    rasterizer = (vk / "vk_rasterizer.cpp").read_text()
+    dispatch = function(rasterizer, "void Rasterizer::DispatchDirect(")
+    assert dispatch.index("SpiderOverlapEnabled() && liverpool->OnDrawThread()") < \
+        dispatch.index("scheduler.RenderingActive()") < dispatch.index("BindResources(pipeline)")
+    assert dispatch.index("cmdbuf.dispatch(") < dispatch.rindex("ResetBindings(true);")
+    assert dispatch.rindex("ResetBindings(true);") < dispatch.index("TryOverlapSpiderReadback(")
+    assert dispatch.index("if (overlap_enabled)", dispatch.rindex("ResetBindings(true);")) < \
+        dispatch.index("TryOverlapSpiderReadback(")
+    download = function((vk / "vk_runtime.cpp").read_text(), "void Runtime::DownloadImage(")
+    assert "keep_general_layout && !src->info.props.is_tiled" in download
+    assert "src->backing->subresource_states.empty()" in download
+    assert "src->backing->state.layout == vk::ImageLayout::eGeneral" in download
+    assert download.index("Transit(src, layout") < download.index("FlushBarriers()") < \
+        download.index("copyImageToBuffer(src->GetImage(), layout")
+    textures = (src / "video_core/texture_cache/texture_cache.cpp").read_text()
+    assert "std::span{&region, 1}, true" in function(textures, "void TextureCache::PrepareSpiderSceneReadback(")
+    assert "std::span{&region, 1}, spider" in function(textures, "void TextureCache::ProcessDownloadImages(")
 
     code = r'''
 #include <algorithm>
@@ -93,6 +111,23 @@ int main() {
     assert(overlap.CanSubmit(shader, 2));
     overlap.Split(2);
     assert(!overlap.CanSubmit(shader, 2));
+
+    ReadbackOverlap warmup;
+    const auto flip = [&](u32 count) {
+        for (u32 i = 0; i < count; ++i) warmup.DrawRecorded();
+        warmup.GuestFlip();
+    };
+    for (u32 i = 0; i < 239; ++i) flip(256);
+    assert(warmup.GuestFrame() == 239 && !warmup.CanStageSceneCopy());
+    flip(256);
+    flip(256);
+    flip(255);
+    for (u32 i = 0; i < 3; ++i) flip(256);
+    assert(!warmup.CanStageSceneCopy());
+    flip(256);
+    assert(warmup.CanStageSceneCopy());
+    flip(0);
+    assert(warmup.CanStageSceneCopy());
 }
 '''
     code = (code.replace("@PACKING@", packing).replace("@DECODER@", decoder)

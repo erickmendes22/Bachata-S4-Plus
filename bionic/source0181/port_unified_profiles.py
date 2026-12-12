@@ -164,7 +164,6 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     from port_retail_shader_cache import apply as apply_retail_shader_cache
     from port_retail_gpu_scheduling import apply as apply_retail_gpu_scheduling
     apply_retail_playgo(root)
-    apply_spider_staged_readback(root)
     apply_elden_vrs(root)
     apply_retail_shader_cache(root)
     apply_retail_gpu_scheduling(root)
@@ -177,5 +176,6 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     print("BACHATA_UNIFIED_PROFILES_APPLIED")
     from port_drive_temporal import apply as apply_drive_temporal
     apply_drive_temporal(root)
+    apply_spider_staged_readback(root)
     from port_retail_lifetime import apply as apply_retail_lifetime
     apply_retail_lifetime(root)

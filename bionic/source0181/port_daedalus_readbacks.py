@@ -37,9 +37,14 @@ inline bool Driveclub() {""")
          """    void Flush(SubmitInfo& info);
     void BeginSpiderReadbackOverlap();
     void NoteSpiderDraw();
+    void NoteSpiderFlip();
     void NoteSpiderSubmit();
     void NoteSpiderReadback(bool scene_image);
-    void TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z);""")
+    bool CanStageSpiderScene() const;
+    [[nodiscard]] bool SpiderOverlapEnabled() const noexcept {
+        return bool(spider_readback_overlap);
+    }
+    void TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z, bool pass_boundary);""")
     # Scheduler owns the record-thread state and uses the same timeline for
     # normal and early submits. Presentation has its own scheduler.
     edit(scheduler_h, '#include "video_core/renderer_vulkan/vk_semaphore.h"',
@@ -47,8 +52,6 @@ inline bool Driveclub() {""")
          '#include "video_core/renderer_vulkan/vk_readback_overlap.h"')
     edit(scheduler_h, "    SubmitFunc on_submit{};",
          "    SubmitFunc on_submit{};\n    std::unique_ptr<ReadbackOverlap> spider_readback_overlap;")
-    edit(scheduler, '#include "video_core/renderer_vulkan/vk_scheduler.h"',
-         '#include "core/debug_state.h"\n#include "video_core/renderer_vulkan/vk_scheduler.h"')
     edit(scheduler, "void Scheduler::Flush(SubmitInfo& info) {", """void Scheduler::BeginSpiderReadbackOverlap() {
     spider_readback_overlap = std::make_unique<ReadbackOverlap>();
 }
@@ -57,23 +60,31 @@ void Scheduler::NoteSpiderDraw() {
     if (spider_readback_overlap) spider_readback_overlap->DrawRecorded();
 }
 
+void Scheduler::NoteSpiderFlip() {
+    if (spider_readback_overlap) spider_readback_overlap->GuestFlip();
+}
+
 void Scheduler::NoteSpiderSubmit() {
     if (spider_readback_overlap) spider_readback_overlap->Submitted();
 }
 
 void Scheduler::NoteSpiderReadback(bool scene_image) {
     if (spider_readback_overlap) {
-        spider_readback_overlap->ReadbackBoundary(DebugState.GetFrameNum(), scene_image);
+        spider_readback_overlap->ReadbackBoundary(spider_readback_overlap->GuestFrame(), scene_image);
     }
 }
 
-void Scheduler::TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z) {
+bool Scheduler::CanStageSpiderScene() const {
+    return spider_readback_overlap && spider_readback_overlap->CanStageSceneCopy();
+}
+
+void Scheduler::TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z, bool pass_boundary) {
     auto* overlap = spider_readback_overlap.get();
-    if (!overlap) return;
+    if (!overlap || !x || !y || !z) return;
     const bool scene = ReadbackOverlap::IsSceneDispatch(shader, x, y, z);
-    const u32 frame = DebugState.GetFrameNum();
+    const u32 frame = overlap->GuestFrame();
     const bool learned_scene = scene && overlap->CanSubmitScene(frame);
-    if (!learned_scene && !(RenderingActive() && overlap->CanSubmit(shader, frame))) return;
+    if (!learned_scene && !(pass_boundary && overlap->CanSubmit(shader, frame))) return;
     const auto tick = CurrentTick();
     if (!ReadbackOverlap::CanQueuePrefix(tick, work_semaphore.KnownGpuTick(), learned_scene)) {
         work_semaphore.Refresh();
@@ -106,12 +117,9 @@ void Scheduler::Flush(SubmitInfo& info) {""")
         return;
     }
 
-    // Start the recorded prefix before binding the next compute dispatch.
-    // No descriptors or staging allocations for the consumer are live yet.
-    scheduler.TryOverlapSpiderReadback(cs.pgm_hash, cs_program.dim_x, cs_program.dim_y,
-                                       cs_program.dim_z);
+    const bool overlap_enabled = scheduler.SpiderOverlapEnabled() && liverpool->OnDrawThread();
+    const bool overlap_boundary = overlap_enabled && scheduler.RenderingActive();
     OrderReadConstRecordScope""")
-
     texture = "video_core/texture_cache/texture_cache.cpp"
     edit(texture, "                             BachataCompat::Driveclub()} {",
          """                             BachataCompat::Driveclub() || BachataCompat::EldenRing() ||
@@ -170,6 +178,18 @@ public:
     void DrawRecorded() noexcept {
         ++draws;
     }
+
+    void GuestFlip() noexcept {
+        ++guest_frame;
+        if (gameplay_frames < 4) {
+            gameplay_frames = guest_frame >= 240 && draws - previous_flip_draws >= 256
+                                  ? gameplay_frames + 1 : 0;
+        }
+        previous_flip_draws = draws;
+    }
+
+    [[nodiscard]] u32 GuestFrame() const noexcept { return guest_frame; }
+    [[nodiscard]] bool CanStageSceneCopy() const noexcept { return gameplay_frames >= 4; }
 
     void Submitted() noexcept {
         last_submit = draws;
@@ -261,6 +281,9 @@ private:
     std::array<Position, HistorySize> history{};
     Position candidate{};
     u64 draws = 0;
+    u64 previous_flip_draws = 0;
+    u32 guest_frame = 0;
+    u32 gameplay_frames = 0;
     u64 last_submit = 0;
     u32 candidate_frame = 0;
     u32 last_split_frame = std::numeric_limits<u32>::max();

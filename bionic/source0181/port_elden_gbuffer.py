@@ -3,10 +3,10 @@ from pathlib import Path
 
 
 def apply(root: Path) -> None:
-    renderer = root / "src/video_core/renderer_vulkan"
+    video = root / "src/video_core"
 
     def edit(name, old, new):
-        path = renderer / name
+        path = video / name if "/" in name else video / "renderer_vulkan" / name
         source = path.read_text()
         if source.count(old) != 1:
             raise ValueError(f"Elden G-buffer anchor changed in {name}: {old[:90]!r}")
@@ -49,8 +49,17 @@ void Scheduler::BeginRendering(const RenderState& new_state, bool metadata_clear
     edit("vk_rasterizer.h", "    bool use_daedalus_constants{};",
          """    bool use_daedalus_constants{};
     bool stream_elden_scene{};
-    u32 elden_scene_frame{};
     u64 elden_scene_bytes{};""")
+    edit("vk_rasterizer.h", "    void OnFence();", "    void OnFence();\n    void OnGuestFlip();")
+    edit("vk_rasterizer.cpp", "void Rasterizer::OnFence() {", FLIP_METHOD + "\n\nvoid Rasterizer::OnFence() {")
+    edit("amdgpu/liverpool.cpp", """                case PM4CmdNop::PayloadType::PatchedFlip: {
+                    DrainDrawQueue();""", """                case PM4CmdNop::PayloadType::PatchedFlip: {
+                    DrainDrawQueue();
+                    const auto serial = Common::ElfInfo::Instance().GameSerial();
+                    if (rasterizer &&
+                        (BachataCompat::IsEldenRing(serial) || BachataCompat::IsSpiderMan(serial))) {
+                        rasterizer->OnGuestFlip();
+                    }""")
     edit("vk_rasterizer.h", """                            Shader::PushData& push_data);
     ConstantRing& DaedalusConstantRing();""", """                            Shader::PushData& push_data, u64 original_size);
     bool BindEldenSceneData(VAddr address, u64 size, u64 alignment,
@@ -123,6 +132,13 @@ DRAW_RULE = r'''static bool IsEldenGbufferDraw(const GraphicsPipeline& pipeline)
 }'''
 
 
+FLIP_METHOD = r'''void Rasterizer::OnGuestFlip() {
+    // PM4 flip follows prior draws and precedes the video-out interrupt.
+    elden_scene_bytes = 0;
+    scheduler.NoteSpiderFlip();
+}'''
+
+
 STREAM_METHOD = r'''bool Rasterizer::BindEldenSceneData(VAddr address, u64 size, u64 alignment,
                                     Shader::Backend::Bindings& binding, Shader::PushData& push_data) {
     constexpr u64 max_span = 64 * 1024;
@@ -135,11 +151,6 @@ STREAM_METHOD = r'''bool Rasterizer::BindEldenSceneData(VAddr address, u64 size,
         }
         return u64{1024 * 1024};
     }();
-    const u32 frame = DebugState.GetFrameNum();
-    if (elden_scene_frame != frame) {
-        elden_scene_frame = frame;
-        elden_scene_bytes = 0;
-    }
     if (size > max_span || elden_scene_bytes > budget || size > budget - elden_scene_bytes ||
         !buffer_cache.IsRegionCpuModified(address, size)) return false;
     texture_cache.ResolveImageReadbacks(address, size, true);

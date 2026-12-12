@@ -31,22 +31,54 @@ def apply(root: Path) -> None:
         spider_readback_uid = 0;
     }
     const size_t prev_num_barriers = static_cast<size_t>(image_barriers.size());""")
+    edit("renderer_vulkan/vk_runtime.h",
+         "                       std::span<const vk::BufferImageCopy> download_copies);",
+         """                       std::span<const vk::BufferImageCopy> download_copies,
+                       bool keep_general_layout = false);""")
+    edit(runtime,
+         """                            std::span<const vk::BufferImageCopy> download_copies) {
+    SetBackingSamples(src, src->info.num_samples);
+    scheduler.EndRendering(Vulkan::OrderPassEndReason::ImageDownload);
+
+    bool needs_flush =
+        Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
+                vk::AccessFlagBits2::eTransferRead);""",
+         """                            std::span<const vk::BufferImageCopy> download_copies,
+                            bool keep_general_layout) {
+    SetBackingSamples(src, src->info.num_samples);
+    scheduler.EndRendering(Vulkan::OrderPassEndReason::ImageDownload);
+
+    // Linear storage images may be copied in GENERAL while still acquiring transfer reads.
+    const bool use_general = keep_general_layout && !src->info.props.is_tiled &&
+        src->backing->subresource_states.empty() &&
+        src->backing->state.layout == vk::ImageLayout::eGeneral;
+    const auto layout = use_general ? vk::ImageLayout::eGeneral : vk::ImageLayout::eTransferSrcOptimal;
+    bool needs_flush = Transit(src, layout, vk::PipelineStageFlagBits2::eCopy,
+                               vk::AccessFlagBits2::eTransferRead);""")
+    edit(runtime,
+         """    cmdbuf.copyImageToBuffer(src->GetImage(), vk::ImageLayout::eTransferSrcOptimal, dst->Handle(),
+                             download_copies);""",
+         """    cmdbuf.copyImageToBuffer(src->GetImage(), layout, dst->Handle(), download_copies);""")
     edit("renderer_vulkan/vk_scheduler.h",
-         "    void TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z);",
-         """    void TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z,
+         "    void TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z, bool pass_boundary);",
+         """    void TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z, bool pass_boundary,
                                   const std::function<void()>& stage_readback);""")
     edit("renderer_vulkan/vk_scheduler.cpp",
-         "void Scheduler::TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z) {",
-         """void Scheduler::TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z,
+         "void Scheduler::TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z, bool pass_boundary) {",
+         """void Scheduler::TryOverlapSpiderReadback(u64 shader, u32 x, u32 y, u32 z, bool pass_boundary,
                                            const std::function<void()>& stage_readback) {""")
     edit("renderer_vulkan/vk_scheduler.cpp", "    overlap->Split(frame);\n    Flush();",
          "    stage_readback();\n    overlap->Split(frame);\n    Flush();")
     edit("renderer_vulkan/vk_rasterizer.cpp",
-         """    scheduler.TryOverlapSpiderReadback(cs.pgm_hash, cs_program.dim_x, cs_program.dim_y,
-                                       cs_program.dim_z);""",
-         """    scheduler.TryOverlapSpiderReadback(cs.pgm_hash, cs_program.dim_x, cs_program.dim_y,
-                                       cs_program.dim_z,
-                                       [this] { texture_cache.PrepareSpiderSceneReadback(); });""")
+         """    ResetBindings(true);
+    if (BachataCompat::Order1886() && cs.pgm_hash==0x7b1b18c9ULL) buffer_cache.RecordOrderSunCopies();""",
+         """    ResetBindings(true);
+    if (overlap_enabled) {
+        scheduler.TryOverlapSpiderReadback(cs.pgm_hash, cs_program.dim_x, cs_program.dim_y,
+                                           cs_program.dim_z, overlap_boundary,
+                                           [this] { texture_cache.PrepareSpiderSceneReadback(); });
+    }
+    if (BachataCompat::Order1886() && cs.pgm_hash==0x7b1b18c9ULL) buffer_cache.RecordOrderSunCopies();""")
     edit("texture_cache/texture_cache.h", "    void ProcessDownloadImages();",
          "    void PrepareSpiderSceneReadback();\n    void ProcessDownloadImages();")
     edit("texture_cache/texture_cache.h", "    bool DeferredImageReadbackEnabled() const;",
@@ -84,20 +116,25 @@ def apply(root: Path) -> None:
     flush();""", """    elden_exposure_downloads.clear();
     ReleaseSpiderSceneReadback();
     flush();""")
+    edit(cache, "        runtime.DownloadImage(&image,staging.buffer,std::span{&region,1});",
+         "        runtime.DownloadImage(&image, staging.buffer, std::span{&region, 1}, spider);")
 
 
 STAGING = r'''static bool IsSpiderSceneReadbackImage(const Image& image) {
     const auto& info = image.info;
-    return image.backing && image.SafeToDownload() && !info.props.is_tiled &&
+    return image.backing && info.guest_address && image.SafeToDownload() && !info.props.is_tiled &&
            info.pixel_format == vk::Format::eR16Unorm && info.size == Extent3D{256, 128, 1} &&
            info.pitch == 256 && info.resources == SubresourceExtent{} && info.num_samples == 1;
 }
 
 void TextureCache::PrepareSpiderSceneReadback() {
-    if (!readback_linear_images || !BachataCompat::SpiderMan()) return;
+    if (!readback_linear_images || !scheduler.CanStageSpiderScene()) return;
     static const bool enabled = [] {
         const auto* option = std::getenv("BB_SPIDERMAN_EARLY_LINEAR_COPY");
-        return !option || option[0] != '0';
+        const auto* fences = std::getenv("BB_SPIDERMAN_LINEAR_FENCE");
+        const auto* async_fences = std::getenv("BB_ASYNC_FENCES");
+        return (!option || option[0] != '0') && (!fences || fences[0] != '0') &&
+               (!async_fences || async_fences[0] != '1');
     }();
     if (!enabled) return;
 
@@ -119,7 +156,7 @@ void TextureCache::PrepareSpiderSceneReadback() {
         .imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
         .imageExtent = {256, 128, 1},
     };
-    runtime.DownloadImage(&image, staging.buffer, std::span{&region, 1});
+    runtime.DownloadImage(&image, staging.buffer, std::span{&region, 1}, true);
     const u64 backing_uid = image.backing->backing_uid;
     runtime.WatchSpiderReadback(backing_uid);
     spider_scene_readback = {staging, image.image_uid, backing_uid, scheduler.CurrentTick(), generation};

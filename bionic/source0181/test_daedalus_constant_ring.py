@@ -10,9 +10,15 @@ from test_pending_poll import function
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--source", type=Path, required=True)
-vk = parser.parse_args().source / "src/video_core/renderer_vulkan"
+video = parser.parse_args().source / "src/video_core"
+vk = video / "renderer_vulkan"
 ring = (vk / "vk_constant_ring.h").read_text()
 rasterizer = (vk / "vk_rasterizer.cpp").read_text()
+liverpool = (video / "amdgpu/liverpool.cpp").read_text()
+flip = liverpool.split("case PM4CmdNop::PayloadType::PatchedFlip: {", 1)[1].split("break;", 1)[0]
+assert "BachataCompat::IsEldenRing(serial) || BachataCompat::IsSpiderMan(serial)" in flip
+assert flip.index("DrainDrawQueue()") < flip.index("rasterizer->OnGuestFlip()")
+assert flip.index("rasterizer->OnGuestFlip()") < flip.index("Platform::InterruptId::GfxFlip")
 assert "daedalus_constants->NextEpochIfFull()" in rasterizer
 assert "daedalus_constants->Stamp()" in rasterizer
 assert "(BachataCompat::EldenRing() || BachataCompat::SpiderMan()) &&" in rasterizer
@@ -45,6 +51,7 @@ struct Scheduler {
     } semaphore;
     u64 CurrentTick() const { return tick; }
     Semaphore* GetWorkSemaphore() { return &semaphore; }
+    void NoteSpiderFlip() {}
 };
 }
 namespace VideoCore {
@@ -61,7 +68,6 @@ namespace Shader {
 namespace Backend { struct Bindings { u32 buffer{}; }; }
 struct PushData { void AddOffset(u32, u64 offset) { assert(offset == 0); } };
 }
-struct Debug { u32 frame{}; u32 GetFrameNum() const { return frame; } } DebugState;
 namespace Vulkan {
 struct Stream {
     u32 commits{};
@@ -95,7 +101,7 @@ struct Memory {
 struct Rasterizer {
     struct Binding { int buffer; u64 offset, size; };
     struct Device : Instance { u64 UniformMinAlignment() const { return 64; } } instance;
-    u32 elden_scene_frame{};
+    Scheduler scheduler;
     u64 elden_scene_bytes{};
     Buffers buffer_cache;
     Textures texture_cache;
@@ -103,8 +109,10 @@ struct Rasterizer {
     Memory* memory{&backing};
     std::vector<Binding> buffer_infos;
     bool BindEldenSceneData(VAddr, u64, u64, Shader::Backend::Bindings&, Shader::PushData&);
+    void OnGuestFlip();
 };
 /* BIND_LARGE */
+/* GUEST_FLIP */
 }
 int main() {
     Vulkan::Instance instance;
@@ -172,7 +180,7 @@ int main() {
     rasterizer.buffer_cache.stream.full = false;
     for (int i = 0; i < 16; ++i) assert(bind());
     assert(!bind());
-    ++DebugState.frame;
+    rasterizer.OnGuestFlip();
     assert(bind() && rasterizer.buffer_cache.stream.commits == 17);
     assert(rasterizer.buffer_infos.back().offset == 256 && rasterizer.buffer_infos.back().size == span);
     assert(rasterizer.buffer_cache.stream.bytes.back() == 71);
@@ -183,7 +191,8 @@ with tempfile.TemporaryDirectory() as directory:
     source = Path(directory) / "ring.cpp"
     binary = source.with_suffix("")
     source.write_text(cpp.replace("/* RING */", ring).replace(
-        "/* BIND_LARGE */", function(rasterizer, "bool Rasterizer::BindEldenSceneData(")))
+        "/* BIND_LARGE */", function(rasterizer, "bool Rasterizer::BindEldenSceneData(")).replace(
+        "/* GUEST_FLIP */", function(rasterizer, "void Rasterizer::OnGuestFlip(")))
     subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=undefined", str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
