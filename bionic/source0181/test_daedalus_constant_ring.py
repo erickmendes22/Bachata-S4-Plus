@@ -5,6 +5,8 @@ import re
 import subprocess
 import tempfile
 
+from test_pending_poll import function
+
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--source", type=Path, required=True)
@@ -15,6 +17,8 @@ assert "daedalus_constants->NextEpochIfFull()" in rasterizer
 assert "daedalus_constants->Stamp()" in rasterizer
 assert "(BachataCompat::EldenRing() || BachataCompat::SpiderMan()) &&" in rasterizer
 assert "liverpool->OnDrawThread();" in rasterizer
+assert "stream_elden_scene && !desc.is_written && !desc.is_formatted && size == original_size" in rasterizer
+assert "!attachment_feedback_loop && !metadata_clear_consumed" in function(rasterizer, "void Rasterizer::Draw(")
 assert rasterizer.index("texture_cache.ResolveImageReadbacks(address, size, true);",
                         rasterizer.index("bool Rasterizer::BindDaedalusConstants(")) < rasterizer.index(
                             "ring.Copy(address, std::span(snapshot).first(size), alignment)")
@@ -52,6 +56,56 @@ struct Buffer {
 };
 }
 /* RING */
+using u32 = uint32_t;
+namespace Shader {
+namespace Backend { struct Bindings { u32 buffer{}; }; }
+struct PushData { void AddOffset(u32, u64 offset) { assert(offset == 0); } };
+}
+struct Debug { u32 frame{}; u32 GetFrameNum() const { return frame; } } DebugState;
+namespace Vulkan {
+struct Stream {
+    u32 commits{};
+    bool full{};
+    std::array<u8, 64 * 1024> bytes{};
+    auto Handle() const { return 1; }
+    std::pair<u8*, u64> Map(u64 size, u64 alignment, bool wait) {
+        assert(size <= bytes.size() && alignment == 256 && !wait);
+        return {full ? nullptr : bytes.data(), 256};
+    }
+    void Commit() { ++commits; }
+};
+struct Buffers {
+    Stream stream;
+    bool dirty{true}, gpu{};
+    bool IsRegionCpuModified(VAddr, u64) const { return dirty; }
+    bool IsRegionGpuModified(VAddr, u64) const { return gpu; }
+    Stream& GetStreamBuffer() { return stream; }
+};
+struct Textures { void ResolveImageReadbacks(VAddr, u64, bool owner) { assert(owner); } };
+struct Memory {
+    u64 generation{};
+    bool remap{};
+    u64 MappingGeneration() const { return generation; }
+    bool TryReadBacking(VAddr, u8* data, u64 size) {
+        std::memset(data, 71, size);
+        if (remap) generation += 2;
+        return true;
+    }
+};
+struct Rasterizer {
+    struct Binding { int buffer; u64 offset, size; };
+    struct Device : Instance { u64 UniformMinAlignment() const { return 64; } } instance;
+    u32 elden_scene_frame{};
+    u64 elden_scene_bytes{};
+    Buffers buffer_cache;
+    Textures texture_cache;
+    Memory backing;
+    Memory* memory{&backing};
+    std::vector<Binding> buffer_infos;
+    bool BindEldenSceneData(VAddr, u64, u64, Shader::Backend::Bindings&, Shader::PushData&);
+};
+/* BIND_LARGE */
+}
 int main() {
     Vulkan::Instance instance;
     Vulkan::Scheduler scheduler;
@@ -95,13 +149,41 @@ int main() {
     assert(wrapped && *wrapped == 0 && ring.Buffer().mapped_data[16] == 42);
     assert(ring.Buffer().mapped_data[*second] == 19);
     assert(!ring.Copy(0, {}, 16));
+    unsetenv("BB_ELDEN_STREAM_BUDGET_KB");
+    Vulkan::Rasterizer rasterizer;
+    Shader::Backend::Bindings bindings;
+    Shader::PushData offsets;
+    constexpr u64 span = 64 * 1024;
+    const auto bind = [&](u64 size = 64 * 1024) {
+        return rasterizer.BindEldenSceneData(address, size, 16, bindings, offsets);
+    };
+    assert(!bind(span + 1));
+    rasterizer.buffer_cache.dirty = false;
+    assert(!bind());
+    rasterizer.buffer_cache.dirty = true;
+    rasterizer.buffer_cache.gpu = true;
+    assert(!bind());
+    rasterizer.buffer_cache.gpu = false;
+    rasterizer.backing.remap = true;
+    assert(!bind() && rasterizer.buffer_cache.stream.commits == 0);
+    rasterizer.backing.remap = false;
+    rasterizer.buffer_cache.stream.full = true;
+    assert(!bind());
+    rasterizer.buffer_cache.stream.full = false;
+    for (int i = 0; i < 16; ++i) assert(bind());
+    assert(!bind());
+    ++DebugState.frame;
+    assert(bind() && rasterizer.buffer_cache.stream.commits == 17);
+    assert(rasterizer.buffer_infos.back().offset == 256 && rasterizer.buffer_infos.back().size == span);
+    assert(rasterizer.buffer_cache.stream.bytes.back() == 71);
 }
 '''
 ring = re.sub(r"^#include (?:\"[^\"]+\"|<xxhash\.h>)\n|^#pragma once\n", "", ring, flags=re.M)
 with tempfile.TemporaryDirectory() as directory:
     source = Path(directory) / "ring.cpp"
     binary = source.with_suffix("")
-    source.write_text(cpp.replace("/* RING */", ring))
+    source.write_text(cpp.replace("/* RING */", ring).replace(
+        "/* BIND_LARGE */", function(rasterizer, "bool Rasterizer::BindEldenSceneData(")))
     subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=undefined", str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

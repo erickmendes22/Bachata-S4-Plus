@@ -217,6 +217,7 @@ struct Scheduler {
     vk::CommandBuffer CommandBuffer(){DrainDrawPipe();return {&gpu,recorder?&recorder->commands:nullptr};}
     void RecordDeferred(Common::UniqueFunction<void,vk::CommandBuffer>&&func);
     void BeginRendering(const RenderState&,bool metadata_clear_consumed=false);
+    bool ContinueEldenClearedRendering(const RenderState&);
     void EndRendering();
     void Sync(){if(recorder)recorder->Sync();}
 };
@@ -534,7 +535,30 @@ void RepeatedMetadata(bool deferred) {
              <<" ends="<<g.ends<<" inline="<<g.inline_calls<<" draws="<<g.draws<<"\n";
 }
 
+void EldenContinuation() {
+    auto previous = State();
+    previous.color_attachments[0].is_clear = 1;
+    auto next = previous;
+    next.color_attachments[0].is_clear = 0;
+    auto current = previous;
+    assert(ContinueClearedRenderState(current, next));
+    assert(current == next);
+    assert(!ContinueClearedRenderState(current, next));
+    current = previous;
+    auto incompatible = next;
+    ++incompatible.width;
+    assert(!ContinueClearedRenderState(current, incompatible) && current == previous);
+    incompatible = next;
+    incompatible.depth_stencil_attachment.depth_clear = true;
+    assert(!ContinueClearedRenderState(current, incompatible) && current == previous);
+    incompatible = next;
+    incompatible.color_attachments[0].is_clear = 1;
+    ++incompatible.color_attachments[0].clear_value[0];
+    assert(!ContinueClearedRenderState(current, incompatible) && current == previous);
+}
+
 int main(int argc,char**argv) {
+    EldenContinuation();
     enabled=argc>1&&std::string_view(argv[1])=="enabled";
     inline_enabled=std::getenv("ORDER1886_INLINE_ATTACHMENT_CLEAR")[0]!='0';
     assert(UsesOrderRenderPassCoalescing()==enabled);
