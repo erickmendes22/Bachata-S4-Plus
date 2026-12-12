@@ -15,9 +15,12 @@ def verify(src: Path) -> None:
     assert "driveclub_locks.Unlock(rwlock)" in function(rwlock, "int PS4_SYSV_ABI posix_pthread_rwlock_unlock(")
     draw = (src / "video_core/amdgpu/liverpool.cpp").read_text()
     draw_policy = function(draw, "bool Liverpool::DrawPipelineEnabled(")
-    port_policy = draw_policy[draw_policy.index('std::getenv("BB_DRAW_PIPE")'):]
-    assert "enabled = option && option[0] == '1';" in port_policy
-    assert "cpus >= 8" not in port_policy
+    port_policy = function(draw_policy, "else if (BachataCompat::IsDriveclub(serial))")
+    assert 'std::getenv("BB_DRAW_PIPE")' in port_policy
+    assert "option && option[0] ? option[0] == '1' : cpus >= 8" in port_policy
+    assert "sched_getaffinity(0, sizeof(allowed), &allowed)" in port_policy
+    assert "CPU_COUNT(&allowed)" in port_policy
+    assert draw_policy.index("else if(uffd)") < draw_policy.index(port_policy)
     cp = function(draw, "void Liverpool::Process(std::stop_token stoken)")
     gnm = (src / "core/libraries/gnmdriver/gnmdriver.cpp").read_text()
     unlock = function(gnm, "static void ResetSubmissionLock(")
