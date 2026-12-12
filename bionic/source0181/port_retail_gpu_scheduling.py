@@ -63,6 +63,12 @@ def apply(root: Path) -> None:
         if header not in text:
             raise ValueError("Spider-Man streaming map includes changed")
     path.write_text(text)
+    edit(memory, """s32 PS4_SYSV_ABI sceKernelMunmap(void* addr, u64 len) {
+    LOG_INFO(Kernel_Vmm, "addr = {}, len = {:#x}", fmt::ptr(addr), len);""",
+         """s32 PS4_SYSV_ABI sceKernelMunmap(void* addr, u64 len) {
+    const auto level = BachataCompat::SpiderMan() ? Common::Log::Level::Debug
+                                                 : Common::Log::Level::Info;
+    LOG_GENERIC(Kernel_Vmm, level, "addr = {}, len = {:#x}", fmt::ptr(addr), len);""")
 
     thread = "common/thread.cpp"
     edit(thread, 'namespace Common {', """#ifdef __ANDROID__

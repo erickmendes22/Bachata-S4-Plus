@@ -19,6 +19,12 @@ def main():
         for header, signature in (("image_view.h", "constexpr bool EldenViewTypeCompatible("),
                                   ("volume_image.h", "inline bool SameVolumeTiling(")):
             body = function((root / "video_core/texture_cache" / header).read_text(), signature)
+            if header == "image_view.h":
+                source = (root / "video_core/texture_cache" / header).read_text()
+                body = function(source, "constexpr AmdGpu::ImageType EldenViewType(") + "\n" + body
+                cache = (root / "video_core/texture_cache/texture_cache.cpp").read_text()
+                find = function(cache, "ImageId TextureCache::FindEldenImageLocked(")
+                assert find.index("desc.view_info.type = EldenViewType(") < find.index("ImageIdentity::Hash(")
             (includes / header).write_text('#pragma once\n#include "image.h"\nnamespace VideoCore {\n' + body + "\n}\n")
         (includes / "host_compatibility.h").write_text(COMPATIBILITY)
         test = directory / "test.cpp"
@@ -138,6 +144,25 @@ int main() {
     assert(!ImageIdentity::KeyMatches(cache, changed, true));
     assert(!ImageIdentity::CanReuseExact(
         ImageIdentity::Remember(desc, true, 1, remember(), 0, -1, true), desc, images, remember()));
+    using enum AmdGpu::ImageType;
+    Description cube{.info = info};
+    cube.info.resources.layers = 6;
+    cube.view_info.type = EldenViewType(Cube);
+    assert(cube.view_info.type == Color2DArray && EldenViewType(Color3D) == Color3D);
+    images[1].info = cube.info;
+    overlaps.clear();
+    assert(ImageLookup::Collect<12>(cube.info, cube.view_info.type, true, table, images, overlaps).exact == 1);
+    const auto entry = ImageIdentity::Remember(cube, true, 1, remember(), -1, -1, true);
+    for (int i = 0; i < 12873; ++i) {
+        cube.view_info.type = EldenViewType(i % 2 ? Cube : Color2DArray);
+        assert(ImageIdentity::KeyMatches(entry, cube, true));
+        assert(ImageIdentity::CanReuseExact(entry, cube, images, remember()));
+    }
+    images[1].info.resources.layers = 5;
+    assert(!ImageLookup::IsPerfectMatch(images[1].info, cube.info, cube.view_info.type, true));
+    images[1].info = cube.info;
+    images[1].info.pixel_format = vk::Format::Other;
+    assert(!ImageLookup::IsPerfectMatch(images[1].info, cube.info, cube.view_info.type, true));
     images[1].flags = 0;
     assert(!ImageIdentity::CanReuseExact(cache, desc, images, cache.generation));
 }

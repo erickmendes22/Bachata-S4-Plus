@@ -2,6 +2,7 @@
 // Elden Ring Android image selection, from its current TextureCache::FindImage.
 ImageId TextureCache::FindEldenImageLocked(ImageDesc& desc, bool exact_fmt) {
     const auto& info = desc.info;
+    desc.view_info.type = EldenViewType(desc.view_info.type);
     const auto view_type = desc.view_info.type;
     auto& registry = *elden_registry;
     auto& cached = registry.entries[ImageIdentity::Hash(desc, exact_fmt) % registry.entries.size()];

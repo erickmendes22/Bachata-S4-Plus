@@ -175,6 +175,8 @@ struct Scheduler {
 };
 class Rasterizer {
 public:
+    Rasterizer& GetPipelineCache(){return *this;}
+    BachataPreparedSharps::Worker* RetailWorkers(){return nullptr;}
     AmdGpu::Liverpool* cp{};
     Scheduler scheduler;
     GraphicsPipeline graphics;

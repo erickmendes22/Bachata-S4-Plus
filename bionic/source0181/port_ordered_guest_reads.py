@@ -218,3 +218,9 @@ void Liverpool::OrderGuestRead(VAddr address, u64 size) {
         }
 
         switch (type)''')
+
+    # The worker snapshot is a PM4 read too. A nested IB has no enqueue-time
+    # ownership guarantee. Decode it live as in the three Android ports.
+    edit(lh, 'bool has_ce_commands = false);', 'bool has_ce_commands = false, bool top_level = true);')
+    edit(lp, '    bool has_ce_commands) {', '    bool has_ce_commands, bool top_level) {')
+    edit(lp, 'owned_buffers, has_ce_commands);', 'owned_buffers, has_ce_commands, false);')

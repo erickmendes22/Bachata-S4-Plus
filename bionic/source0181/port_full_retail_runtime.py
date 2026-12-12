@@ -60,6 +60,7 @@ using SrtWalkerCode = const u32*;''')
              '                    if (Shader::speculative_srt) Shader::speculative_srt_failed=true;\n                    else LOG_WARNING(Render_Recompiler,\n                                "'+msg+': opcode={} address={:#x}",')
     h='video_core/renderer_vulkan/vk_pipeline_cache.h'
     edit(h,'    void WarmUp();','''    struct PreparationBatch;
+    BachataPreparedSharps::Worker* RetailWorkers();
     std::shared_ptr<PreparationBatch> PrepareRetailSubmission(std::span<const u32>,const AmdGpu::Regs&);
     void ActivateRetailDraw(const std::shared_ptr<PreparationBatch>&,size_t);
     void ClearRetailDraw();
@@ -77,10 +78,10 @@ using SrtWalkerCode = const u32*;''')
         const Shader::StageSpecialization&,const Shader::StageSpecialization&,vk::ShaderModule,size_t);
     bool TryRetailStage(const Shader::ShaderParams&,const Shader::Info&,const Shader::RuntimeInfo&,
         const Shader::Backend::Bindings&,const Program::Module&,size_t);''')
-    edit(h,'#include <functional>','#include <functional>\n#include <chrono>')
+    edit(h,'#include <functional>','#include <functional>\n#include <chrono>\n#include "shader_recompiler/bachata_prepared_sharps.h"')
     edit(h,'namespace AmdGpu {\nclass Liverpool;', 'namespace AmdGpu {\nunion Regs;\nclass Liverpool;')
     p='video_core/renderer_vulkan/vk_pipeline_cache.cpp'
-    edit(p,'#include "core/debug_state.h"','#include "core/debug_state.h"\n#include "core/memory.h"\n#include "video_core/amdgpu/pm4_registers.h"')
+    edit(p,'#include "core/debug_state.h"','#include "core/debug_state.h"\n#include <map>\n#include "core/memory.h"\n#include "video_core/amdgpu/pm4_registers.h"')
     edit(p,'PipelineCache::PipelineCache(const Instance& instance_,',
          (Path(__file__).parent/'retail_draw_prep.inc').read_text()+'\nPipelineCache::PipelineCache(const Instance& instance_,')
     edit(p,'PipelineCache::~PipelineCache() {','PipelineCache::~PipelineCache() {\n    active_retail_draw.reset();\n    retail_preparation.reset();')
@@ -130,8 +131,8 @@ void PipelineCache::SaveDriverCache() {''')
     p='video_core/amdgpu/liverpool.cpp'
     edit(p,'''    // CE state persists across graphics submits; CE has its own FIFO.
     auto base_addr''','''    const auto preparation_base=dcb.data();
-    auto preparation=port_registers && rasterizer && DrawPipelineEnabled() ?
-        rasterizer->GetPipelineCache().PrepareRetailSubmission(dcb,regs) : nullptr;
+    std::shared_ptr<Vulkan::PipelineCache::PreparationBatch> preparation;
+    bool first_packet = top_level && port_registers && rasterizer;
     const auto use_prepared=[&](const void* address) {
         if (preparation) rasterizer->GetPipelineCache().ActivateRetailDraw(preparation,
             static_cast<const u32*>(address)-preparation_base);
@@ -141,6 +142,14 @@ void PipelineCache::SaveDriverCache() {''')
     };
     // CE state persists across graphics submits; CE has its own FIFO.
     auto base_addr''')
+    anchor = '        const auto packet = ReadPm4Packet(dcb);'
+    edit(p, anchor, '''        if (first_packet) {
+            first_packet = false;
+            if (DrawPipelineEnabled()) {
+                preparation = rasterizer->GetPipelineCache().PrepareRetailSubmission(dcb,regs);
+            }
+        }
+''' + anchor)
     for line in ('QueueDirectDraw("gfx:{}:DrawIndex2",cmd_address,true);',
                  'QueueDirectDraw("gfx:{}:DrawIndexOffset2",cmd_address,true,draw_index_off->index_offset);',
                  'QueueDirectDraw("gfx:{}:DrawIndexAuto",cmd_address,false);'):

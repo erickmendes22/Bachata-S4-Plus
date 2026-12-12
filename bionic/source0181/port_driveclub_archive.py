@@ -79,7 +79,8 @@ METHODS = r'''
 static bool UsesDriveclubArchive(std::string_view path) {
     if (!BachataCompat::IsDriveclub(Common::ElfInfo::Instance().GameSerial())) return false;
     if (!path.starts_with("/app0/") && !path.starts_with("/hostapp/")) return false;
-    return path.size() > 4 && DriveclubArchive::CanonicalName(path.substr(path.size() - 4)) == ".RPK";
+    const auto extension = DriveclubArchive::CanonicalName(path.substr(path.size() - 4));
+    return extension == ".RPK" || extension == ".SMD";
 }
 
 // These mounts describe an immutable game library during a session. Open

@@ -133,15 +133,14 @@ public:
         }
     }
     ~Worker(){Stop();}
-    bool TrySubmit(std::function<void()> task) {
+    bool TrySubmit(std::function<void()> task, size_t limit=8) {
         std::unique_lock lock{mutex,std::try_to_lock};
-        if(!lock.owns_lock()||queue.size()>=8)return false;
+        if(!lock.owns_lock()||queue.size()>=limit)return false;
         queue.emplace_back(std::move(task));lock.unlock();cv.notify_one();
         return true;
     }
 };
-inline Worker& PrepareWorker(unsigned count) {
-    if(count>=4){static Worker retail{4};return retail;}
+inline Worker& PrepareWorker() {
     static Worker order{1};return order;
 }
 template<class Info> struct Scope {
@@ -178,7 +177,8 @@ template<class Info,std::size_t Count> struct Snapshots {
         else storage.reset();
         pointers.fill(nullptr);
     }
-    void Capture(std::span<const Info* const> stages,unsigned prepare=0) {
+    void Capture(std::span<const Info* const> stages,bool prepare=false,
+                 BachataPreparedSharps::Worker* shared=nullptr) {
         // A helper may outlive the draw. Never reuse its storage until its
         // lease is gone; this also protects the spans into the UD vectors.
         if(!storage||storage.use_count()!=1)storage=std::make_shared<Storage>();
@@ -202,12 +202,14 @@ template<class Info,std::size_t Count> struct Snapshots {
         }
         pointers=s.pointers;
         if constexpr(requires(Info& i){i.order_sharps.Prepare(i);}) {
-            if(prepare)BachataPreparedSharps::PrepareWorker(prepare).TrySubmit([lease=storage]{
+            // Speculative descriptor work must not build a backlog ahead of PM4.
+            // The recorder reads the captured inputs directly on a miss.
+            if(shared || prepare) (shared ? *shared : BachataPreparedSharps::PrepareWorker()).TrySubmit([lease=storage]{
                 for(size_t i=0;i<Count;++i)if(lease->pointers[i]) {
                     auto& stage=lease->values[i];
                     stage.order_sharps.Prepare(stage);
                 }
-            });
+            },shared ? 1 : 8);
         }
     }
 };
@@ -241,7 +243,7 @@ def apply(root):
          '    std::vector<u32> flattened_ud_buf;\n    BachataPreparedSharps::Stage<AmdGpu::Buffer,AmdGpu::Image,AmdGpu::Sampler> order_sharps;')
     edit(h,'    void RefreshFlatBuf() {','    void RefreshFlatBuf() {\n        order_sharps.Reset();')
     edit('video_core/amdgpu/liverpool.cpp','    if(pipeline)op.stages.Capture(pipeline->GetStages());',
-         '    if(pipeline)op.stages.Capture(pipeline->GetStages(),\n        BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial()) || BachataCompat::IsEldenRing(Common::ElfInfo::Instance().GameSerial()) ? 4u : (Common::ElfInfo::Instance().GameSerial()=="CUSA00785" ? 1u : 0u));')
+         '    if(pipeline)op.stages.Capture(pipeline->GetStages(),\n        Common::ElfInfo::Instance().GameSerial()=="CUSA00785",\n        ordered ? rasterizer->GetPipelineCache().RetailWorkers() : nullptr);')
     v='video_core/renderer_vulkan/vk_rasterizer.cpp'
     edit(v,'    const u32 flags = u32(res.is_written) | u32(res.is_depth) << 1 | u32(res.is_array) << 2;\n    u64 hash = flags * 0x9E3779B97F4A7C15ull;\n    for (u64 word : key) {\n        hash = (hash ^ word) * 0xFF51AFD7ED558CCDull;\n        hash ^= hash >> 32;\n    }',
          '''    const u32 flags = u32(res.is_written) | u32(res.is_depth) << 1 | u32(res.is_array) << 2;

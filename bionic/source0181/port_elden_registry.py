@@ -19,6 +19,11 @@ def apply(root: Path) -> None:
     edit("image_view.h", "struct ImageViewInfo {", (donor / "elden_view_type.inc").read_text() + "\nstruct ImageViewInfo {")
     edit("image_view.cpp", '#include "common/logging/log.h"',
          '#include "common/logging/log.h"\n#include "common/bachata_compat_profile.h"')
+    edit("image_view.cpp", "    type = image.GetViewType(desc.is_array);",
+         """    type = image.GetViewType(desc.is_array);
+    if (type == AmdGpu::ImageType::Cube && BachataCompat::EldenRing()) {
+        type = EldenViewType(type);
+    }""")
     edit("image_view.cpp", "    if (!IsViewTypeCompatible(info.type, image.info.type)) {",
          """    const bool compatible = BachataCompat::EldenRing()
         ? EldenViewTypeCompatible(info.type, image.info.type)

@@ -27,9 +27,19 @@ struct Info {
     BachataPreparedSharps::Stage<Sharp,Sharp,Sharp> order_sharps;
 };
 int main(){
+    BachataPreparedSharps::Worker workers{1};
+    std::atomic<bool> entered{},release{};
+    while(!workers.TrySubmit([&]{entered=true;while(!release)std::this_thread::yield();})) {}
+    while(!entered)std::this_thread::yield();
+    assert(workers.TrySubmit([]{}));
+    assert(!workers.TrySubmit([]{},1));
     Info source;source.flattened_ud_buf={123};source.buffers.resize(1);source.images.resize(1);source.samplers.resize(1);
     BachataDrawPipe::Snapshots<Info,1> packet;
     const Info* p=&source;
+    packet.Capture(std::span{&p,1},false,&workers);
+    assert(!packet.pointers[0]->order_sharps.ready.load());
+    assert(packet.pointers[0]->order_sharps.GetBuffer(*packet.pointers[0],packet.pointers[0]->buffers[0]).Address()==123);
+    release=true;
     packet.Capture(std::span{&p,1},true);
     auto lease=packet.storage;
     const auto& old=*lease->pointers[0];

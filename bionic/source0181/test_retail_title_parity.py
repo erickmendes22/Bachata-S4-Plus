@@ -8,6 +8,57 @@ from test_pending_poll import function
 from test_three_port_regressions import verify
 
 
+def verify_draws(pipeline):
+    batch = function(pipeline, "struct PipelineCache::PreparationBatch {")
+    activate = function(pipeline, "void PipelineCache::ActivateRetailDraw(")
+    finish = function(pipeline, "void PipelineCache::FinishRetailSubmission(")
+    program = r"""
+#include <atomic>
+#include <cassert>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
+using u32 = unsigned;
+struct PipelineCache {
+    struct PreparedDraw { size_t offset; };
+    struct PreparationBatch;
+    std::shared_ptr<const PreparedDraw> active_retail_draw;
+    void ActivateRetailDraw(const std::shared_ptr<PreparationBatch>&,size_t);
+    void FinishRetailSubmission(const std::shared_ptr<PreparationBatch>&);
+};
+@BATCH@;
+@ACTIVATE@
+@FINISH@
+int main() {
+    PipelineCache cache;
+    auto b=std::make_shared<PipelineCache::PreparationBatch>();
+    b->words.resize(1024);
+    for(size_t i=0;i<256;++i) {
+        const auto offset=((i*71)%256)*4;
+        b->ready.emplace(offset,std::make_shared<PipelineCache::PreparedDraw>(offset));
+    }
+    for(size_t i=0;i<800;i+=3) {
+        cache.ActivateRetailDraw(b,i);
+        assert(bool(cache.active_retail_draw)==(i%4==0));
+        if(cache.active_retail_draw) assert(cache.active_retail_draw->offset==i);
+        assert(b->consumed.load()==i+1 && b->ready.size()==255-i/4);
+    }
+    cache.FinishRetailSubmission(b);
+    assert(b->ready.empty() && b->consumed.load()==1024);
+    cache.ActivateRetailDraw({},0);
+    assert(!cache.active_retail_draw);
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / "draws"
+        subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-x", "c++",
+                        "-", "-o", str(binary)], check=True, text=True,
+                       input=program.replace("@BATCH@", batch).replace("@ACTIVATE@", activate)
+                                    .replace("@FINISH@", finish))
+        subprocess.run([str(binary)], check=True)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--source", type=Path, required=True)
@@ -18,12 +69,21 @@ def main():
     kernel = (src / "core/libraries/kernel/memory.cpp").read_text()
     hull = (src / "shader_recompiler/ir/passes/hull_shader_transform.cpp").read_text()
     pipeline = (src / "video_core/renderer_vulkan/vk_pipeline_cache.cpp").read_text()
+    verify_draws(pipeline)
+    assert "BachataCompat::IsRetailPort(" in function(pipeline, "bool RetailPrepTitle()")
+    assert "ordered ? rasterizer->GetPipelineCache().RetailWorkers()" in (src / "video_core/amdgpu/liverpool.cpp").read_text()
     mutex = (src / "core/libraries/kernel/threads/mutex.cpp").read_text()
     assert 'LIB_FUNCTION("tn3VlD0hG60", "libkernel", 1, "libkernel", ORBIS(posix_pthread_mutex_unlock));' in mutex
     liverpool = (src / "video_core/amdgpu/liverpool.cpp").read_text()
     graphics_commands = function(liverpool, "Liverpool::Task Liverpool::ProcessGraphics(")
     assert "const bool port_registers = BachataCompat::IsRetailPort(" in graphics_commands
     assert "if (port_registers && !apply_port_registers(packet))" in graphics_commands
+    prepare = graphics_commands.index("PrepareRetailSubmission(dcb,regs)")
+    assert graphics_commands.index("OrderGuestRead(VAddr(dcb.data())") < prepare
+    assert graphics_commands.index("while (!independent_pm4 && !RetireSpiderFence())") < prepare
+    assert prepare < graphics_commands.index("ReadPm4Packet(dcb)")
+    assert "first_packet = top_level && port_registers" in graphics_commands
+    assert "owned_buffers, has_ce_commands, false);" in graphics_commands
     get_set = (src / "shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp").read_text()
     assert discovery.count("= UnwrapSharpLaneReads(") == 5
     assert "return memory->NameVirtualRange(std::bit_cast<VAddr>(addr), len, name);" in kernel

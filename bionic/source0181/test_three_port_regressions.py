@@ -8,6 +8,7 @@ from test_pending_poll import function
 
 def verify(src: Path) -> None:
     mount = (src / "core/file_sys/fs.cpp").read_text()
+    policy = function(mount, "static bool UsesDriveclubArchive(std::string_view path) {")
     opened = function(mount, "std::unique_ptr<IFile> MntPoints::Open(std::string_view guest_path,\n")
     assert opened.index("OpenSafGuestFile") < opened.index("OpenDriveclubPack")
     assert "!writable && UsesDriveclubArchive" in opened
@@ -34,7 +35,7 @@ def verify(src: Path) -> None:
         binary = directory / "port-regressions"
         subprocess.run(["c++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-pthread",
                         "-I", path, "-I", str(src), "-x", "c++", "-", "-o", str(binary), "-lcrypto"],
-                       input=PROGRAM.replace("@RETIREMENT@", retirement).replace("@UNLOCK@", unlock),
+                       input=PROGRAM.replace("@POLICY@", policy).replace("@RETIREMENT@", retirement).replace("@UNLOCK@", unlock),
                        text=True, check=True)
         subprocess.run([str(binary)], check=True, timeout=10)
     print("BACHATA_DATX_RWLOCK_AND_GPU_RETIREMENT_PASS")
@@ -77,11 +78,30 @@ void Put(std::vector<u8>& bytes, size_t at, u64 value, size_t length = 4) {
     for (size_t i = 0; i < length; ++i) bytes[at + i] = value >> (i * 8);
 }
 
+namespace Core::FileSys {
+namespace BachataCompat { bool IsDriveclub(bool value) { return value; } }
+namespace Common {
+struct ElfInfo {
+    static ElfInfo& Instance() { static ElfInfo info; return info; }
+    bool enabled = true;
+    bool GameSerial() { return enabled; }
+};
+}
+@POLICY@
+}
 void TestArchive() {
+    using Core::FileSys::UsesDriveclubArchive;
+    assert(UsesDriveclubArchive("/app0/stm/gamestate/gamestate.smd"));
+    assert(!UsesDriveclubArchive("/app0/game.ndx"));
+    assert(!UsesDriveclubArchive("/app0/game012.dat"));
+    assert(!UsesDriveclubArchive("/savedata0/state.smd"));
+    Core::FileSys::Common::ElfInfo::Instance().enabled = false;
+    assert(!UsesDriveclubArchive("/app0/stm/gamestate/gamestate.smd"));
     const std::vector<u8> expected{'A', 'A', 'A', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q',
                                     'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 0, 0, 0};
     const std::array<u8, 16> checksum{0xf0, 0xf0, 0x8f, 0x9b, 0x28, 0x92, 0xc4, 0x80, 0x7c, 0x51, 0x87, 0x8b, 0x7a, 0x2f, 0x3c, 0x5a};
-    const std::array<std::string_view, 4> names{
+    const std::array<std::string_view, 5> names{
+        "stm/gamestate/gamestate.smd",
         "fonts.rpk", "post.rpk", "global.rpk", "UI/NESTED.rpk"
     };
     std::vector<std::pair<u32, std::string_view>> entries;
@@ -102,6 +122,11 @@ void TestArchive() {
     index[0x3d] = 'r';
     index[0x3d + 128] = 'p';
     for (const auto& [hash, name] : entries) {
+        if (name.ends_with(".smd")) {
+            index.insert(index.end(), name.begin(), name.end());
+            index.push_back(0);
+            continue;
+        }
         index.insert(index.end(), name.begin(), name.end() - 3);
         index.insert(index.end(), {128, 'k', 0});
     }
@@ -142,6 +167,8 @@ void TestArchive() {
     auto parsed = load();
     assert(parsed && !parsed->Find("missing.rpk"));
     assert(extract(*parsed, "FONTS.RPK") == expected);
+    assert(extract(*parsed, "STM/GAMESTATE/gamestate.smd") == expected);
+    assert(!parsed->Find("gamestate.smd"));
     assert(extract(*parsed, "ui\\nested.rpk") == expected);
     Put(index, 8, 134000000000000000, 8);
     for (size_t i = 0; i < entries.size(); ++i)

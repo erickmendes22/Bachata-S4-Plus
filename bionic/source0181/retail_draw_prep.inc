@@ -24,6 +24,9 @@ struct PipelineCache::RetailPreparation {
     BachataPreparedSharps::Worker scanner{1};
     u64 attempts{}, accepted{}, rejected{};
 };
+BachataPreparedSharps::Worker* PipelineCache::RetailWorkers() {
+    return retail_preparation ? &retail_preparation->workers : nullptr;
+}
 struct PipelineCache::PreparedDraw {
     struct Stage {
         std::shared_ptr<const RetailPreparation::Known> known;
@@ -35,7 +38,7 @@ struct PipelineCache::PreparedDraw {
 };
 struct PipelineCache::PreparationBatch {
     std::mutex mutex;
-    std::unordered_map<size_t,std::shared_ptr<const PreparedDraw>> ready;
+    std::map<size_t,std::shared_ptr<const PreparedDraw>> ready;
     std::atomic<size_t> consumed{};
     std::vector<u32> words;
 };
@@ -75,7 +78,9 @@ bool RetailSafeSpecialization(const Shader::Info& info) {
         if(r.GetSharp(info).num_format==u32(AmdGpu::NumberFormat::SnormNz)) return false;
     return true;
 }
-bool RetailPrepTitle() {return BachataCompat::SpiderMan() || BachataCompat::EldenRing();}
+bool RetailPrepTitle() {
+    return BachataCompat::IsRetailPort(Common::ElfInfo::Instance().GameSerial());
+}
 }
 void PipelineCache::RememberRetailStage(const Shader::ShaderParams& params,
         const Shader::Info& info,const Shader::StageSpecialization& live,
@@ -112,14 +117,21 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
     auto* prep=retail_preparation.get();
     if(!prep->scanner.TrySubmit([this,prep,batch,baseline] {
         try {
-            auto state=std::make_shared<AmdGpu::Regs>(*baseline);
+            auto state=baseline;
             size_t first=0,pos=0,draws=0;
             u64 checksum=0;
             auto submit=[&](size_t end) {
                 if(!draws || end<=first || batch->consumed.load(std::memory_order_acquire)>=end) return;
-                auto begin_state=std::make_shared<AmdGpu::Regs>(*state);
+                auto begin_state=std::move(state);
                 prep->workers.TrySubmit([this,prep,batch,begin_state,first,end] {
                     try {
+                        // Private to one checkpoint. Retain the immutable owner so
+                        // replacing a permutation cannot alias a recycled address.
+                        struct Scratch {
+                            std::shared_ptr<const RetailPreparation::Known> owner;
+                            std::unique_ptr<Shader::Info> info;
+                        };
+                        Scratch vs,ps;
                         auto& r=*begin_state;
                         u64 unused=0;
                         for(size_t p=first;p<end;) {
@@ -145,7 +157,14 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                                         if(it!=prep->known.end()) k=it->second;
                                     }
                                     if(!k || k->info.hw_stage!=hw || k->info.sw_stage!=sw) continue;
-                                    auto info=k->info;
+                                    auto& scratch=hw==HwStage::Fragment?ps:vs;
+                                    if(scratch.owner!=k) {
+                                        scratch.info=std::make_unique<Shader::Info>(k->info);
+                                        scratch.owner=k;
+                                    }
+                                    auto& info=*scratch.info;
+                                    // A failed speculative walker can leave partial words.
+                                    info.flattened_ud_buf.clear();
                                     info.pgm_base=base;info.user_data=pgm->user_data;
                                     auto* mem=Core::Memory::Instance();
                                     const u64 gen=mem->MappingGeneration();
@@ -189,7 +208,9 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                 if(h->type==3 && (h->type3.opcode==Op::DrawIndex2 || h->type3.opcode==Op::DrawIndexOffset2 ||
                     h->type3.opcode==Op::DrawIndexAuto)) ++draws;
                 pos+=packet.size();
-                if(draws>=24) {submit(pos);*state=*scan;first=pos;draws=0;}
+                if(draws>=24) {submit(pos);
+                    if(pos<batch->words.size()) state=std::make_shared<AmdGpu::Regs>(*scan);
+                    first=pos;draws=0;}
             }
             submit(pos);
         } catch(...) {}
@@ -201,9 +222,13 @@ void PipelineCache::ActivateRetailDraw(const std::shared_ptr<PreparationBatch>& 
     if(!batch) return;
     batch->consumed.store(offset+1,std::memory_order_release);
     std::scoped_lock lk{batch->mutex};
-    if(auto it=batch->ready.find(offset);it!=batch->ready.end()) active_retail_draw=it->second;
-    for(auto it=batch->ready.begin();it!=batch->ready.end();) {
-        if(it->first<=offset) it=batch->ready.erase(it);else ++it;
+    // Workers may complete out of order. Only visit the consumed prefix,
+    // leaving future packets untouched while the producer lock is held.
+    while(!batch->ready.empty()) {
+        auto it=batch->ready.begin();
+        if(it->first>offset) break;
+        if(it->first==offset) active_retail_draw=std::move(it->second);
+        batch->ready.erase(it);
     }
 }
 void PipelineCache::ClearRetailDraw() {active_retail_draw.reset();}
