@@ -69,6 +69,20 @@ HARNESS = r'''
 #include <utility>
 #include <vector>
 #include "common/bachata_progress.h"
+#include "common/ordered_guest_reads.h"
+namespace Core {
+struct Memory {
+    static Memory* Instance(){static Memory m;return &m;}
+    std::uint64_t gen=1;
+    std::atomic<bool> alias_read{};
+    auto MappingGeneration() const {return gen;}
+    bool OrderedPhysicalSpan(std::uint64_t addr,std::uint64_t size,std::uint64_t& physical){
+        if(addr==0x1010000)alias_read=true;
+        physical=addr&0xffffff;
+        return addr>=0x10000 && size<=0x1000000-physical;
+    }
+};
+}
 #include "video_core/amdgpu/bachata_draw_snapshot.h"
 using u8=std::uint8_t;using u16=std::uint16_t;using u32=std::uint32_t;
 using u64=std::uint64_t;using VAddr=u64;
@@ -105,7 +119,14 @@ struct Info {
     u64 pgm_hash{};
     u32 metadata{};
     bool uses_dma{},has_storage_images{};
-    struct Resource {bool is_written{};};
+    struct Resource {
+        bool is_written{},is_atomic{},is_formatted{};
+        VAddr base_address=0x10000;
+        u32 swizzle_enable{},stride{},num_records=64;
+        bool IsSpecial() const{return false;}
+        u32 GetSize() const{return num_records;}
+        Resource GetSharp(const Info&)const{return *this;}
+    };
     std::vector<Resource> buffers,images;
 };
 }
@@ -165,6 +186,8 @@ public:
     std::vector<Observation> observations;
     std::vector<int> ordered;
     int guest_value{};
+    VAddr simulated_table{};
+    std::atomic<bool> hold_dispatch{false}, dispatch_entered{false};
     u32 serial_calls{},prepared_calls{},prepared_after_write{};
     Rasterizer(){
         vs.user_data=live_words;vs.flattened_ud_buf={27};vs.sharp_tables={37};vs.metadata=47;
@@ -178,6 +201,7 @@ public:
     template<class F>void ScopeMarker(const char*,int,F&& fn){fn();}
     const Pipeline* PrepareDrawPipeline(bool c,const DrawIndirectParams&){
         ++prepared_calls;
+        if(simulated_table) BachataOrder::Read(simulated_table,4);
         prepared_after_write=guest_value;
         return c?static_cast<Pipeline*>(&compute):static_cast<Pipeline*>(&graphics);
     }
@@ -245,6 +269,11 @@ void Rasterizer::DispatchDirect(const ComputePipeline* pipeline,bool selected){
     if(!selected){++serial_calls;return;}
     assert(cp->OnDrawThread());
     assert(scheduler.producer==std::this_thread::get_id());
+    if(hold_dispatch.load()){
+        dispatch_entered=true;
+        while(hold_dispatch.load())std::this_thread::yield();
+        guest_value=1337;
+    }
     const auto& info=pipeline->GetStage(Shader::SwStage::Compute);
     assert(!info.params);
     observations.push_back({cp->DrawRegs().reg_array[0],info.user_data[0],
@@ -349,6 +378,64 @@ int main(){
         assert(cp.draw_worker.joinable());
         assert((renderer.ordered==std::vector<int>{21,22,23}));
         assert(renderer.prepared_after_write==81);
+    }
+    for(const auto* serial:{"CUSA02299","CUSA18723","CUSA00093"}) {
+        Common::ElfInfo::Instance().serial=serial;
+        Vulkan::Rasterizer renderer; Liverpool cp{renderer};
+        renderer.hold=true;
+        cp.QueueDirectDraw("first",nullptr,false,0);
+        while(!renderer.entered.load())std::this_thread::yield();
+        renderer.cs.buffers.push_back({true});
+        cp.QueueDispatchDirect();
+        cp.OrderGuestRead(0x20000,64);
+        cp.QueueDirectDraw("independent",nullptr,false,0);
+        assert(cp.draw_head==3 && cp.draw_writes.count==1);
+        auto& memory=*Core::Memory::Instance();
+        assert(cp.draw_writes.Dependency(memory,0x1010000,4)==2);
+        assert(cp.draw_writes.Dependency(memory,0x13fff,2)==2);
+        assert(cp.draw_writes.Dependency(memory,0x14000,4)==0);
+        assert(cp.draw_writes.Dependency(memory,1,4)==UINT64_MAX);
+        ++memory.gen;
+        assert(cp.draw_writes.Dependency(memory,0x14000,4)==UINT64_MAX);
+        renderer.hold=false;
+        cp.DrainDrawQueue();
+        assert(!cp.draw_pending_writes && !cp.draw_writes.count);
+        assert(renderer.observations.size()==3);
+    }
+    {
+        Vulkan::Rasterizer renderer; Liverpool cp{renderer};
+        renderer.hold_dispatch=true;
+        renderer.hold=true;
+        renderer.cs.buffers.push_back({true});
+        cp.QueueDispatchDirect();
+        while(!renderer.dispatch_entered.load())std::this_thread::yield();
+        // Queue a later draw which cannot finish before the lookup returns.
+        // A full drain deadlocks. A missing wait sees the old value.
+        cp.QueueDirectDraw("later",nullptr,false,0);
+        Core::Memory::Instance()->alias_read=false;
+        renderer.simulated_table=0x1010000;
+        std::jthread release([&]{
+            while(!Core::Memory::Instance()->alias_read.load())std::this_thread::yield();
+            renderer.hold_dispatch=false;
+        });
+        cp.QueueDirectDraw("dependent",nullptr,false,0);
+        assert(renderer.prepared_after_write==1337);
+        assert(cp.recorded_draws.load()==1 && cp.draw_back_owns_recorder);
+        renderer.hold=false;
+        cp.DrainDrawQueue();
+    }
+    {
+        auto& memory=*Core::Memory::Instance();
+        BachataOrder::Writes w;
+        w.Track(memory,0x10000,4,5);
+        w.Track(memory,0x20000,16,7);
+        w.Track(memory,0x10004,4,9);
+        assert(w.Dependency(memory,0x10000,4)==9);
+        assert(w.Dependency(memory,0x1020000,4)==7);
+        w.Retire(7);
+        assert(!w.Dependency(memory,0x20000,4) && w.count==1);
+        for(unsigned i=0;i<128;++i)w.Track(memory,0x10000,4,i+10);
+        assert(w.unknown && w.Dependency(memory,0x20000,4)==UINT64_MAX);
     }
     unsetenv("BB_DRAW_PIPE");
     {

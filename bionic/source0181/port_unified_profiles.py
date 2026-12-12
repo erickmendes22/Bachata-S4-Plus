@@ -183,3 +183,5 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_spider_fenced_readback(root)
     from port_retail_lifetime import apply as apply_retail_lifetime
     apply_retail_lifetime(root)
+    from port_ordered_guest_reads import apply as apply_ordered_guest_reads
+    apply_ordered_guest_reads(root)

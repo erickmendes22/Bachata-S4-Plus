@@ -230,7 +230,9 @@ def test_fetch(root):
     deserialize=function(serialization,"bool Gcn::FetchShaderData::Deserialize(")
     translator=function((root/"frontend/translate/translate.cpp").read_text(),"void Translator::EmitFetch(")
     tail=translator[translator.index("    for (u32 semantic"):]
-    cpp=COMMON+policy(root)+r'''
+    order=(root.parent/"common/ordered_guest_reads.h").read_text().replace("#pragma once","")
+    cpp=COMMON+policy(root)+order+r'''
+using VAddr=std::uintptr_t;
 template<class T,size_t>using SmallVector=std::vector<T>;
 namespace AmdGpu {
 struct Buffer {u64 base_address{};u32 data_format{},num_format{};
