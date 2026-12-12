@@ -156,6 +156,8 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_driveclub_archive(root)
     from port_driveclub_quality import apply as apply_driveclub_quality
     apply_driveclub_quality(root)
+    from port_driveclub_font import apply as apply_driveclub_font
+    apply_driveclub_font(root)
     apply_driveclub_rwlock(root)
     apply_daedalus_idle_retirement(root)
     from port_retail_playgo import apply as apply_retail_playgo

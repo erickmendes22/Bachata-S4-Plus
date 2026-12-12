@@ -298,6 +298,7 @@ jobs:
           print("FULL_BIONIC_0181_SUBSYSTEM_API_COHERENCE_VERIFIED")
           print(json.dumps(api, indent=2))
           PY
+          python3 bionic/source0181/test_driveclub_font.py --source generic-upstream
 
       - name: Android NDK r30
         uses: android-actions/setup-android@v3
