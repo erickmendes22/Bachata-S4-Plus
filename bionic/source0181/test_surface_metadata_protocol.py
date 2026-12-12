@@ -14,9 +14,16 @@ rasterizer = (source / "video_core/renderer_vulkan/vk_rasterizer.cpp").read_text
 begin = rasterizer.index("bool Rasterizer::IsComputeMetaClear(")
 end = rasterizer.index("bool Rasterizer::IsComputeImageCopy(", begin)
 production_dispatch = rasterizer[begin:end]
+hle = (source / "video_core/renderer_vulkan/vk_shader_hle.cpp").read_text()
+scatter = hle[hle.index("static bool ExecuteEldenScatterCopy("):
+              hle.index("static bool ExecuteEldenNeutralVolume(")]
+assert scatter.index("ValidateDisjointWrites") < scatter.index("CoalesceCpuRanges") < \
+    scatter.index("textures.InvalidateScatterDestination")
+assert "!textures.HasImageOrMetadataInRange(address, size)" in scatter
 
 code = r'''
 #include "video_core/texture_cache/surface_metadata.h"
+#include "video_core/renderer_vulkan/elden_copy.h"
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -198,7 +205,40 @@ void DispatchTests() {
     assert(!r.IsComputeMetaClear(&p)); // no output is not a metadata clear
 }
 
+static void EldenScatter() {
+    using namespace Vulkan::EldenCopy;
+    static_assert(MatchesCode(ShaderCode));
+    static_assert(!MatchesCode(std::span{ShaderCode}.first(19)));
+    auto altered = ShaderCode;
+    altered[7] ^= 1;
+    assert(!MatchesCode(altered));
+    std::vector<CopyRange> ranges;
+    for (unsigned i = 8; i--;) ranges.push_back({0x40000 + i*64, 0x80000 + i*64, 64});
+    assert(ValidateDisjointWrites(ranges));
+    const auto cpu = [](u64 address, u64 size) { return address == 0x40000 && size == 512; };
+    auto rejected = ranges;
+    CoalesceCpuRanges(rejected, 16384, [](u64, u64) { return false; });
+    assert(rejected.size() == 8 && rejected[0].dst == 0x801c0);
+    auto bounded = ranges;
+    CoalesceCpuRanges(bounded, 256, cpu);
+    assert(bounded.size() == 2 && bounded[0].size == 256 && bounded[1].size == 256);
+    for (auto& range : rejected) range.dst = range.src + 2048;
+    assert(ValidateDisjointWrites(rejected));
+    CoalesceCpuRanges(rejected, 16384, cpu);
+    assert(rejected.size() == 8 && rejected[0].dst == 0x409c0);
+    CoalesceCpuRanges(ranges, 16384, cpu);
+    assert(ranges.size() == 1 && ranges[0].src == 0x40000 &&
+           ranges[0].dst == 0x80000 && ranges[0].size == 512);
+
+    Metadata metadata;
+    metadata.Register(0x40000, 1, Type::HTile);
+    assert(metadata.Clear(0x40000, 4096));
+    assert(metadata.Overlaps(0x3f000, 4097) && metadata.Overlaps(0x40100, 64));
+    assert(!metadata.Overlaps(0x3f000, 4096) && !metadata.Overlaps(0x41000, 64));
+}
+
 int main() {
+    EldenScatter();
     StateTests();
     DispatchTests();
     std::cout << "BACHATA_ORDER_METADATA_PROTOCOL_PASS\n";

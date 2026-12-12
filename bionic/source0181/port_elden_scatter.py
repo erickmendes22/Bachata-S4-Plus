@@ -18,7 +18,6 @@ def apply(root: Path) -> None:
             """#include <bit>
 #include <functional>
 #include "common/bachata_compat_profile.h"
-#include "common/sha256.h"
 #include "core/memory.h"
 #include "shader_recompiler/info.h"
 #include "video_core/amdgpu/liverpool.h"
@@ -39,12 +38,39 @@ def apply(root: Path) -> None:
         raise ValueError("Elden scatter texture invalidation anchor changed")
     header.write_text(text.replace(old, "    void InvalidateMemoryFromGPU(VAddr address, size_t max_size);\n"
                                        "    void InvalidateScatterDestination(VAddr address, size_t size);"))
+    metadata = src / "texture_cache/surface_metadata.h"
+    text = metadata.read_text()
+    anchor = "    std::optional<Type> TypeAt(std::uint64_t address) const {"
+    if text.count(anchor) != 1:
+        raise ValueError("Elden scatter metadata lookup anchor changed")
+    metadata.write_text(text.replace(anchor, """    bool Overlaps(std::uint64_t address, std::uint64_t size) const {
+        if (!size) return false;
+        std::scoped_lock lock{mutex};
+        for (const auto& [base, entry] : entries) {
+            if (base >= address) return base - address < size;
+            if (address - base < entry.size) return true;
+        }
+        return false;
+    }
+
+""" + anchor))
     texture = src / "texture_cache/texture_cache.cpp"
     text = texture.read_text()
     anchor = "void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {"
     if text.count(anchor) != 1:
         raise ValueError("Elden scatter texture ownership anchor changed")
-    texture.write_text(text.replace(anchor, """void TextureCache::InvalidateScatterDestination(VAddr address, size_t size) {
+    texture.write_text(text.replace(anchor, """bool TextureCache::HasImageOrMetadataInRange(VAddr address, size_t size) {
+    if (!size) return false;
+    std::scoped_lock lock{mutex};
+    bool found = false;
+    ForEachImageInRegion(address, size, [&](ImageId, Image&) {
+        found = true;
+        return true;
+    });
+    return found || surface_metadata.Overlaps(address, size);
+}
+
+void TextureCache::InvalidateScatterDestination(VAddr address, size_t size) {
     std::scoped_lock lock{mutex};
     CancelImageReadbacks(address, size);
     ForEachImageInRegion(address, size, [&](ImageId, Image& image) {
@@ -53,6 +79,12 @@ def apply(root: Path) -> None:
 }
 
 """ + anchor))
+    text = header.read_text()
+    anchor = "    void InvalidateScatterDestination(VAddr address, size_t size);"
+    if text.count(anchor) != 1:
+        raise ValueError("Elden scatter alias guard anchor changed")
+    header.write_text(text.replace(anchor, anchor + """
+    bool HasImageOrMetadataInRange(VAddr address, size_t size);"""))
 
 
 SCATTER = r'''
@@ -64,10 +96,7 @@ static bool ExecuteEldenScatterCopy(const Shader::Info& info, const AmdGpu::Comp
         cs.num_thread_x.full == 0 || cs.num_thread_x.full > 1024 ||
         cs.dim_x == 0 || cs.dim_x > EldenCopy::MaxGroups) return false;
     const auto code = AmdGpu::GetParams(cs).code;
-    if (code.size_bytes() < EldenCopy::InstructionBytes ||
-        sha256::SHA256::Hex(std::string_view{reinterpret_cast<const char*>(code.data()),
-                                           EldenCopy::InstructionBytes}) !=
-            EldenCopy::InstructionSha256) return false;
+    if (!EldenCopy::MatchesCode(code)) return false;
 
     std::array<AmdGpu::Buffer, 3> descriptors{};
     std::array<bool, 3> seen{};
@@ -147,6 +176,12 @@ static bool ExecuteEldenScatterCopy(const Shader::Info& info, const AmdGpu::Comp
         }
     }
     if (!EldenCopy::ValidateDisjointWrites(ranges)) return false;
+    // Elden's Port only coalesces ranges that can use the CPU-backed stream.
+    EldenCopy::CoalesceCpuRanges(ranges, cache.ReadConstStreamThreshold(),
+        [&](VAddr address, u64 size) {
+            return !cache.IsRegionGpuModified(address, size) &&
+                   !textures.HasImageOrMetadataInRange(address, size);
+        });
     for (const auto& range : ranges) {
         const auto [src_buf, src_offset] = cache.ObtainBuffer(range.src, range.size, false, true);
         const auto [dst_buf, dst_offset] = cache.ObtainBuffer(range.dst, range.size, true);
@@ -197,15 +232,26 @@ COPY_RULES = r'''// SPDX-License-Identifier: GPL-2.0-or-later
 #include <array>
 #include <limits>
 #include <span>
+#include <utility>
 #include <vector>
 #include "common/types.h"
 
 namespace Vulkan::EldenCopy {
 
 constexpr u64 ShaderHash = 0xa3dcd95b;
-constexpr u32 InstructionBytes = 80;
-constexpr char InstructionSha256[] = "7ff4b49bbb1365f7c4fb3dad4e087efb0f9b0859809771097405477d3753f09d";
+// Exact Elden Ring Port shader code before the binary footer.
+constexpr std::array<u32, 20> ShaderCode{
+    0xbeeb03ff, 13,         0x7e02020c, 0xe0082000, 0x80010101,
+    0xbf8c0f70, 0x7dac0103, 0xbf88000b, 0xd2ba0002, 0x04010102,
+    0xe0002000, 0x80000202, 0xd2ba0000, 0x04010101, 0xd1a80000,
+    0x0002000a, 0xbf8c0f70, 0xe0102000, 0x80020200, 0xbf810000,
+};
 constexpr u32 MaxGroups = 4096;
+
+constexpr bool MatchesCode(std::span<const u32> code) {
+    return code.size() >= ShaderCode.size() &&
+           std::ranges::equal(ShaderCode, code.first(ShaderCode.size()));
+}
 
 struct CopyRange {
     u64 src{}, dst{}, size{};
@@ -249,6 +295,39 @@ inline bool ValidateDisjointWrites(std::span<const CopyRange> ranges) {
         last_write_end = write_end;
     }
     return true;
+}
+
+// Call after validating both disjoint guest writes and read/write overlap.
+inline void CoalesceCpuRanges(std::vector<CopyRange>& ranges, u64 max_size,
+                              auto&& is_cpu_source) {
+    if (ranges.size() < 8) return;
+    u64 src_begin = ~0ull, src_end = 0, dst_begin = ~0ull, dst_end = 0;
+    for (const auto& range : ranges) {
+        src_begin = std::min(src_begin, range.src);
+        src_end = std::max(src_end, range.src + range.size);
+        dst_begin = std::min(dst_begin, range.dst);
+        dst_end = std::max(dst_end, range.dst + range.size);
+    }
+    const bool separate_pages = ((src_end - 1) >> 12) < (dst_begin >> 12) ||
+                                ((dst_end - 1) >> 12) < (src_begin >> 12);
+    const u64 size = src_end - src_begin;
+    if (!separate_pages || size > 1024 * 1024 || !is_cpu_source(src_begin, size)) return;
+
+    auto merged = ranges;
+    std::ranges::sort(merged, {}, &CopyRange::dst);
+    size_t count = 0;
+    for (const auto& range : merged) {
+        if (count && range.size <= max_size && merged[count - 1].size <= max_size - range.size &&
+            Contiguous(merged[count - 1], range)) {
+            merged[count - 1].size += range.size;
+        } else {
+            merged[count++] = range;
+        }
+    }
+    if (count < ranges.size()) {
+        merged.resize(count);
+        ranges = std::move(merged);
+    }
 }
 
 constexpr u32 InvalidSlot = ~0u;

@@ -113,6 +113,8 @@ def main() -> None:
             apply_retail_frame_pacing(args.source.resolve())
             from reconcile_cmake import reconcile
             source_registry=reconcile(args.source.resolve())
+            from port_driveclub_avplayer import apply as apply_driveclub_avplayer
+            apply_driveclub_avplayer(args.source.resolve())
             print("REAL_SHADPS4_0181_CMAKE_REGISTRY_RECONCILED",source_registry["changedGroups"])
     except Exception as e:
         import traceback

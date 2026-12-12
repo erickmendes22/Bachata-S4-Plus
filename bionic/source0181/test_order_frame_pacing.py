@@ -21,6 +21,7 @@ PREFIX=r"""
 #include <memory>
 #include <thread>
 #include <string>
+#include "common/driveclub_intro_pacing.h"
 #include "common/order_frame_pacing.h"
 #include "common/retail_frame_pacing.h"
 using u32=uint32_t; using u64=uint64_t;
@@ -62,6 +63,7 @@ struct FakeCV {
 enum {Loader,Lib_VideoOut};
 template<class... T>void NoOpLog(T&&...){}
 #define ASSERT_MSG(value,...) assert(value)
+#undef PS4_SYSV_ABI
 #define PS4_SYSV_ABI
 using s32=int32_t; using s64=int64_t;
 constexpr int ORBIS_OK=0;
@@ -167,6 +169,7 @@ void AdvanceTo(Time deadline){
 }
 
 void OnFlip(unsigned count){
+    static Common::DriveclubIntro::Playback intro;
     if(count==90 && switch_mode==1) Libraries::VideoOut::sceVideoOutSetFlipRate(1,1);
     if(count==180 && switch_mode==1) Libraries::VideoOut::sceVideoOutSetFlipRate(1,0);
     if(count==90 && switch_mode==2) Common::OrderFramePacing::Configure("CUSA00785","01.02",{});
@@ -174,6 +177,8 @@ void OnFlip(unsigned count){
     if(count>=90 && count<180 && switch_mode==4) {
         Common::RetailFramePacing::last_movie_frame.store(TestClock::now().time_since_epoch().count());
     }
+    if(count==90 && switch_mode==5) intro.SetActive(true);
+    if(count==180 && switch_mode==5) intro.SetActive(false);
 }
 """
 MAIN=r"""
@@ -449,6 +454,8 @@ with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
     tmp=Path(temporary);(tmp/'common').mkdir()
     (tmp/'common/order_frame_pacing.h').write_text(header)
     (tmp/'common/retail_frame_pacing.h').write_text((root/'src/common/retail_frame_pacing.h').read_text())
+    for support in ('driveclub_intro_pacing.h', 'types.h'):
+        (tmp/'common'/support).write_text((root/'src/common'/support).read_text())
     def build(name,code,android=True):
         cpp=tmp/(name+'.cpp');cpp.write_text(code);binary=tmp/name
         command=['c++','-std=c++23','-O1','-g','-Wall','-Wextra','-Werror','-Wno-missing-field-initializers','-fsanitize=undefined','-fno-sanitize-recover=all','-pthread','-DSHADPS4_ENABLE_FEX_GUEST_CPU','-I',str(tmp)]
@@ -484,6 +491,9 @@ with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
         _,first,movie,last=run(binary,4000,profile=5,mode=4)
         assert abs(first-120)<.01 and abs(movie-60)<1.0 and abs(last-120)<.01,(first,movie,last)
         cases+=1
+        _,first,intro,last=run(binary,4000,mode=5)
+        assert abs(first-60)<.01 and abs(intro-30)<.01 and abs(last-60)<.01,(first,intro,last)
+        cases+=1
         return cases
     binary=build('pacing',program());cases=check(binary)
     print(f'ORDER_FRAME_PACING_REAL_METHODS_PASS cases={cases} 17ms:30->58.823529 20ms:30->50 25ms:30->40 FIFO/vblank/60cap/guest30/patch-toggle/expensive-Present-backlog')
@@ -509,10 +519,14 @@ with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
         assert result.returncode==2 and 'LOST_WAKE_REPRODUCED notify-before-wait' in result.stdout
         print('ORDER_FRAME_PACING_NEGATIVE_PASS unsynchronized_stop_predicate')
         variants={
-            'vblank_only':(present.replace('if (!frame_limit || main_port.flip_rate.load(std::memory_order_relaxed) != 0 || movie)', 'if (true || !frame_limit || main_port.flip_rate.load(std::memory_order_relaxed) != 0 || movie)'),producer),
+            'vblank_only':(present.replace('if (!frame_limit || current_flip_rate() != 0 || movie)', 'if (true || !frame_limit || current_flip_rate() != 0 || movie)'),producer),
             'missing_notify':(present,producer.replace('request_cv.notify_one();','(void)0;')),
             'missing_cap':(present.replace('1000000000 / frame_limit','1').replace('1000000000 / limit','1'),producer),
-            'ignore_guest_rate':(present.replace('(main_port.flip_rate.load(std::memory_order_relaxed) + 1)','1').replace('main_port.flip_rate.load(std::memory_order_relaxed) != 0','false').replace('main_port.flip_rate.load(std::memory_order_relaxed) == 0','true'),producer),
+            'ignore_guest_rate':(present.replace(
+                'const auto current_flip_rate = [this] {\n'
+                '        return Common::DriveclubIntro::Active() ? 0u :\n'
+                '               u32(main_port.flip_rate.load(std::memory_order_relaxed));\n    };',
+                'const auto current_flip_rate = [] { return 0u; };'),producer),
             'wrong_vblank_clock':(present.replace('EmulatorSettings.GetVblankFrequency()', '(2 * EmulatorSettings.GetVblankFrequency())'),producer),
             'starve_vblank_on_backlog':(present.replace('            if (now >= tick_deadline) break;',''),producer),
         }
