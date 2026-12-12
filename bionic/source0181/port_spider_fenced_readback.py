@@ -22,14 +22,31 @@ def apply(root: Path) -> None:
 }
 
 void Rasterizer::OnFence() {""")
+    edit("amdgpu/liverpool.h", "namespace AmdGpu {\n\nstruct Liverpool {",
+         "namespace AmdGpu {\n\nstruct PM4CmdWaitRegMem;\n\nstruct Liverpool {")
     edit("amdgpu/liverpool.h", "    void QueueGpuTask(Common::UniqueFunction<void>&& task);",
          """    void QueueGpuTask(Common::UniqueFunction<void>&& task);
-    void QueueOrPublishSpiderFence(Common::UniqueFunction<void>&& publish, bool allow_defer);
+    struct SpiderFenceLabel {
+        VAddr address{};
+        u64 value{};
+        u32 bytes{};
+    };
+    void QueueOrPublishSpiderFence(Common::UniqueFunction<void>&& publish, bool allow_defer,
+                                   SpiderFenceLabel label);
     bool RetireSpiderFence(bool wait = false);
+    bool PendingSpiderFenceSatisfies(const PM4CmdWaitRegMem& wait) const;
     struct {
         u64 tick{};
+        SpiderFenceLabel label;
         Common::UniqueFunction<void> publish;
     } spider_fence;""")
+    edit("amdgpu/pm4_cmds.h", """        if (observed) *observed = value;
+        switch (function.Value()) {""", """        if (observed) *observed = value;
+        return TestValue(value);
+    }
+
+    bool TestValue(u32 value) const {
+        switch (function.Value()) {""")
     cpu = "amdgpu/liverpool.cpp"
     edit(cpu, "void Liverpool::WriteFenceValue(void* address, u64 data, u32 num_bytes) {",
          METHODS + "\nvoid Liverpool::WriteFenceValue(void* address, u64 data, u32 num_bytes) {")
@@ -45,15 +62,21 @@ void Rasterizer::OnFence() {""")
         DrainDrawQueue();
         RetireSpiderFence(true);
         draw_snapshot_valid=false;""")
-    edit(cpu, """        const auto packet = ReadPm4Packet(dcb);""", """        if (spider_fence.tick) {
-            // Indirect or borrowed command buffers can themselves read guest memory.
-            const std::span<const u32> copied =
-                owned_buffers ? std::span<const u32>{owned_buffers->first} : std::span<const u32>{};
-            if (!IsCopiedSpiderFenceCommand(dcb, copied)) {
-                while (!RetireSpiderFence()) {
-                    YIELD_GFX();
-                    ProcessCommands();
-                }
+    edit(cpu, """    while (!dcb.empty()) {
+        if(draw_pending_writes)DrainDrawQueue();
+        ProcessCommands();
+
+        const auto packet = ReadPm4Packet(dcb);""", """    const std::span<const u32> copied =
+        owned_buffers ? std::span<const u32>{owned_buffers->first} : std::span<const u32>{};
+    while (!dcb.empty()) {
+        ProcessCommands();
+        const bool owned_pm4 = port_registers && IsCopiedSpiderFenceCommand(dcb, copied);
+        if (!owned_pm4) {
+            // An indirect or borrowed packet, including its header, may overlap a writer.
+            if (draw_pending_writes) DrainDrawQueue();
+            while (!RetireSpiderFence()) {
+                YIELD_GFX();
+                ProcessCommands();
             }
         }
         const auto packet = ReadPm4Packet(dcb);""")
@@ -62,7 +85,16 @@ void Rasterizer::OnFence() {""")
 
         switch (type) {""", """        const auto* header = reinterpret_cast<const PM4Header*>(packet.data());
         const u32 type = header->type;
-        if (spider_fence.tick && !CanDecodeBeforeSpiderFence(*header)) {
+        if (owned_pm4 && !CanDecodeBeforeSpiderFence(*header)) {
+            // Register writes only update CP state. The draw worker owns captured snapshots.
+            // Drain before accessing the pending fence state that the draw worker publishes.
+            if (draw_pending_writes) DrainDrawQueue();
+            if (type == 3 && header->type3.opcode == PM4ItOpcode::WaitRegMem &&
+                packet.size_bytes() == sizeof(PM4CmdWaitRegMem) &&
+                PendingSpiderFenceSatisfies(*reinterpret_cast<const PM4CmdWaitRegMem*>(header))) {
+                dcb = dcb.subspan(packet.size());
+                continue;
+            }
             while (!RetireSpiderFence()) {
                 YIELD_GFX();
                 ProcessCommands();
@@ -98,23 +130,34 @@ void Rasterizer::OnFence() {""")
                     }();
                     const bool allow_defer =
                         eos_deferred && value.command != PM4CmdEventWriteEos::Command::GdsStore;
+                    const auto label = value.command == PM4CmdEventWriteEos::Command::SignalFence
+                        ? SpiderFenceLabel{reinterpret_cast<VAddr>(value.Address()), value.DataDWord(),
+                                           sizeof(u32)}
+                        : SpiderFenceLabel{};
                     QueueOrPublishSpiderFence([this, value] {
                     const auto* event_eos=&value;""")
     edit(cpu, """                });
                 break;
             }
-            case PM4ItOpcode::EventWriteEop:""", """                    }, allow_defer);
+            case PM4ItOpcode::EventWriteEop:""", """                    }, allow_defer, label);
                 });
                 break;
             }
             case PM4ItOpcode::EventWriteEop:""")
     edit(cpu, """                QueueGpuTask([this,value] {
                     const auto* event_eop=&value;""", """                QueueGpuTask([this,value] {
+                    SpiderFenceLabel label{};
+                    const auto address = reinterpret_cast<VAddr>(value.Address<u32>());
+                    if (value.data_sel == DataSelect::Data32Low) {
+                        label = {address, value.DataDWord(), sizeof(u32)};
+                    } else if (value.data_sel == DataSelect::Data64) {
+                        label = {address, value.DataQWord(), sizeof(u64)};
+                    }
                     QueueOrPublishSpiderFence([this, value] {
                     const auto* event_eop=&value;""")
     edit(cpu, """                    [] { Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop); });
                 });""", """                    [] { Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop); });
-                    }, true);
+                    }, true, label);
                 });""")
     path = video / cpu
     text = path.read_text()
@@ -124,7 +167,7 @@ void Rasterizer::OnFence() {""")
     cases = text[start:stop]
     for name, guard in (("eos", "allow_defer"), ("eop", "true")):
         first = cases.index(f"                    const auto* event_{name}=&value;")
-        last = cases.index(f"                    }}, {guard});", first)
+        last = cases.index(f"                    }}, {guard}, label);", first)
         lines = cases[first:last].splitlines(keepends=True)
         lines[0] = "    " + lines[0]
         cases = cases[:first] + lines[0] + "".join("        " + line for line in lines[1:]) + cases[last:]
@@ -133,11 +176,13 @@ void Rasterizer::OnFence() {""")
 
 METHODS = r'''// Stage B submits the exact scene copy. The command owner publishes its bytes and label
 // after the timeline completes, retaining FEX's label invalidation on the owner.
-void Liverpool::QueueOrPublishSpiderFence(Common::UniqueFunction<void>&& publish, bool allow_defer) {
+void Liverpool::QueueOrPublishSpiderFence(Common::UniqueFunction<void>&& publish, bool allow_defer,
+                                          SpiderFenceLabel label) {
     if (allow_defer && OnDrawThread() && rasterizer) {
         if (const auto tick = rasterizer->SubmitSpiderFenceReadback()) {
             ASSERT(!spider_fence.tick);
             spider_fence.tick = *tick;
+            spider_fence.label = label;
             spider_fence.publish = std::move(publish);
             return;
         }
@@ -158,6 +203,16 @@ bool Liverpool::RetireSpiderFence(bool wait) {
     publish();
     cp_progress = true;
     return true;
+}
+
+bool Liverpool::PendingSpiderFenceSatisfies(const PM4CmdWaitRegMem& wait) const {
+    const auto& label = spider_fence.label;
+    if (!spider_fence.tick || label.bytes < sizeof(u32) ||
+        wait.mem_space.Value() != PM4CmdWaitRegMem::MemSpace::Memory) return false;
+    const auto address = wait.Address<VAddr>();
+    if (address < label.address || address - label.address > label.bytes - sizeof(u32)) return false;
+    const u32 value = static_cast<u32>(label.value >> ((address - label.address) * 8));
+    return wait.TestValue(value);
 }
 
 static bool CanDecodeBeforeSpiderFence(const PM4Header& header) {

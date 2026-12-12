@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -98,13 +99,12 @@ void LoadFallback() {
         "/app0/newui/fonts/asia-kgde-webfont.ttf",
         "/app0/newui/fonts/sce-shingo-medium.ttf",
     };
-    const auto open = [&](std::string_view path) {
-        const auto file = mnt->Open(path);
-        if (!file || file->Size() < 12 || file->Size() > MaxFontBytes) return false;
-        std::vector<u8> bytes(file->Size());
+    const auto install = [](u64 size, auto&& read) {
+        if (size < 16 || size > MaxFontBytes) return false;
+        std::vector<u8> bytes(size);
         u64 offset{};
         while (offset < bytes.size()) {
-            const auto count = file->Read(bytes.data() + offset, bytes.size() - offset);
+            const auto count = read(bytes.data() + offset, bytes.size() - offset);
             if (count <= 0 || u64(count) > bytes.size() - offset) return false;
             offset += count;
         }
@@ -113,14 +113,32 @@ void LoadFallback() {
         fallback = std::move(face);
         return true;
     };
+    const auto open_mounted = [&](std::string_view path) {
+        const auto file = mnt->Open(path);
+        return file && install(file->Size(), [&](u8* bytes, u64 size) {
+            return file->Read(bytes, size);
+        });
+    };
     const char* option = std::getenv("BB_FONT_CJK_FALLBACK");
     if (option && *option) {
         const std::string_view choice{option};
         if (choice == "0" || choice == "off") return;
-        if (choice.starts_with("/app0/") && open(choice)) return;
+        if (choice.starts_with("/app0/")) {
+            open_mounted(choice);
+        } else {
+            std::ifstream file(std::filesystem::path{choice}, std::ios::binary | std::ios::ate);
+            const auto size = file.tellg();
+            if (size > 0 && file.seekg(0)) {
+                install(static_cast<u64>(size), [&](u8* bytes, u64 count) {
+                    file.read(reinterpret_cast<char*>(bytes), count);
+                    return file.gcount();
+                });
+            }
+        }
+        return;
     }
     for (auto* path : paths) {
-        if (open(path)) return;
+        if (open_mounted(path)) return;
     }
 }
 

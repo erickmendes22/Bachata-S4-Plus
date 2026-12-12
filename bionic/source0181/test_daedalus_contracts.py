@@ -45,34 +45,59 @@ def main() -> None:
     assert "ProcessSpiderLinearDownloads();" in function(textures, "void TextureCache::ProcessDownloadImages(")
     assert "QueueOrPublishSpiderFence" in gfx and "while (!RetireSpiderFence())" in gfx
     assert gfx.index("IsCopiedSpiderFenceCommand(dcb, copied)") < gfx.index("ReadPm4Packet(dcb)")
+    decode = gfx[gfx.index("const bool owned_pm4"):gfx.index("switch (type)")]
+    assert decode.index("if (!owned_pm4)") < decode.index("DrainDrawQueue();") < \
+        decode.index("RetireSpiderFence()") < decode.index("ReadPm4Packet(dcb)")
+    use = decode[decode.index("if (owned_pm4 && !CanDecodeBeforeSpiderFence"):]
+    assert use.index("DrainDrawQueue();") < use.index("PendingSpiderFenceSatisfies") < \
+        use.index("RetireSpiderFence()")
     assert "RetireSpiderFence(true);" in function(liverpool, "void Liverpool::ProcessCommands(")
     assert "while (!RetireSpiderFence())" in function(liverpool, "Liverpool::Task Liverpool::ProcessCompute(")
     eos = gfx.split("case PM4ItOpcode::EventWriteEos: {", 1)[1].split("break;", 1)[0]
-    assert "Command::GdsStore" in eos and "}, allow_defer);" in eos
+    assert "Command::GdsStore" in eos and "}, allow_defer, label);" in eos
+    assert "Command::SignalFence" in eos
     assert eos.index("rasterizer->OnFence()") < eos.index("event_eos->SignalFence")
     eop = gfx.split("case PM4ItOpcode::EventWriteEop: {", 1)[1].split("break;", 1)[0]
     assert eop.index("rasterizer->OnFence()") < eop.index("event_eop->SignalFence") < \
         eop.index("InterruptId::GfxEop")
+    assert "data_sel == DataSelect::Data32Low" in eop and "data_sel == DataSelect::Data64" in eop
     fence = "\n".join(function(liverpool, name) for name in (
         "void Liverpool::QueueOrPublishSpiderFence(",
         "bool Liverpool::RetireSpiderFence(",
+        "bool Liverpool::PendingSpiderFenceSatisfies(",
         "static bool CanDecodeBeforeSpiderFence(",
         "static bool IsCopiedSpiderFenceCommand(",
     ))
+    cmds = (src / "video_core/amdgpu/pm4_cmds.h").read_text()
+    wait = function(cmds, "struct PM4CmdWaitRegMem")
+    predicate = function(wait, "bool TestValue(")
+    threads = (src / "common/thread.cpp").read_text()
+    affinity = "\n".join(function(threads, name) for name in (
+        "bool IsPortRenderThread(", "cpu_set_t DefaultRenderMask(", "cpu_set_t ExplicitRenderMask(",
+    ))
+    apply = function(threads, "void ApplyDaedalusRenderAffinity(")
+    assert "Libraries::Kernel::g_curthread" in apply
+    assert "BachataCompat::SpiderMan() || BachataCompat::EldenRing()" in apply
+    assert "ApplyDaedalusRenderAffinity(name);" in threads
 
     code = r'''
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cassert>
+#include <charconv>
+#include <cstdlib>
 #include <functional>
 #include <optional>
+#include <sched.h>
 #include <span>
+#include <string_view>
 #include <vector>
 #include "common/types.h"
 #include "common/alignment.h"
 #include "video_core/renderer_vulkan/vk_readback_overlap.h"
 #define ASSERT(condition) assert(condition)
+#define UNREACHABLE() std::abort()
 
 @PACKING@
 
@@ -80,6 +105,32 @@ struct Regs { static constexpr u32 ContextRegWordOffset = 0xa000; };
 struct Liverpool { @CONTEXT_REGS@; };
 constexpr u32 NUM_COLOR_BUFFERS = 8;
 @DECODER@
+@AFFINITY@
+
+static void TestRenderAffinity() {
+    cpu_set_t allowed{};
+    for (unsigned int i = 0; i < 8; ++i) CPU_SET(i, &allowed);
+    const auto g2 = DefaultRenderMask(allowed, {2000, 2000, 2000, 2600, 2600, 2600, 2600, 2900});
+    assert(CPU_COUNT(&g2) == 5 && CPU_ISSET(3, &g2) && CPU_ISSET(7, &g2));
+    const auto elite = DefaultRenderMask(allowed, {3500, 3500, 3500, 3500, 3500, 3500, 4400, 4400});
+    assert(CPU_COUNT(&elite) == 0);
+    const auto threshold = DefaultRenderMask(allowed, {3000, 4000});
+    assert(CPU_COUNT(&threshold) == 0);
+    const auto unknown = DefaultRenderMask(allowed, {});
+    assert(CPU_COUNT(&unknown) == 0);
+    CPU_CLR(3, &allowed);
+    const auto explicit_mask = ExplicitRenderMask(allowed, "1,3-5,33");
+    assert(CPU_COUNT(&explicit_mask) == 3 && CPU_ISSET(1, &explicit_mask) &&
+           CPU_ISSET(4, &explicit_mask) && CPU_ISSET(5, &explicit_mask));
+    for (const auto invalid : {"-1", "9-3", "10240", "2-3,", "2x"}) {
+        const auto empty = ExplicitRenderMask(allowed, invalid);
+        assert(CPU_COUNT(&empty) == 0);
+    }
+    assert(IsPortRenderThread("shadPS4:GpuCommandProcessor"));
+    assert(IsPortRenderThread("shadPS4:GpuRecorder"));
+    assert(IsPortRenderThread("shadPS4:SwapPresent"));
+    assert(!IsPortRenderThread("Game:Main") && !IsPortRenderThread("shadPS4:Uffd"));
+}
 
 namespace vk {
 enum class ImageAspectFlagBits { eColor, eDepth };
@@ -181,6 +232,17 @@ enum class PM4ItOpcode {
     SetConfigReg, SetContextReg, SetShReg, SetUconfigReg, WaitRegMem, DmaData, Nop
 };
 struct PM4Header { u32 type; struct { PM4ItOpcode opcode; } type3; };
+template <class T> struct Field { T value; T Value() const { return value; } };
+struct PM4CmdWaitRegMem {
+    @WAIT_FUNCTION@;
+    enum class MemSpace { Register, Memory };
+    Field<MemSpace> mem_space{MemSpace::Memory};
+    Field<Function> function{Function::Equal};
+    VAddr address{0x4000};
+    u32 ref{0x78}, mask{0xff};
+    template <class T> T Address() const { return static_cast<T>(address); }
+    @WAIT_TEST@
+};
 struct Rasterizer {
     struct Timeline {
         u64 done{};
@@ -195,10 +257,12 @@ struct Rasterizer {
 struct Liverpool {
     Rasterizer* rasterizer;
     bool draw_owner = true, cp_progress{};
-    struct { u64 tick{}; Common::UniqueFunction<void> publish; } spider_fence;
+    struct SpiderFenceLabel { VAddr address{}; u64 value{}; u32 bytes{}; };
+    struct { u64 tick{}; SpiderFenceLabel label; Common::UniqueFunction<void> publish; } spider_fence;
     bool OnDrawThread() const { return draw_owner; }
-    void QueueOrPublishSpiderFence(Common::UniqueFunction<void>&&, bool);
+    void QueueOrPublishSpiderFence(Common::UniqueFunction<void>&&, bool, SpiderFenceLabel);
     bool RetireSpiderFence(bool wait = false);
+    bool PendingSpiderFenceSatisfies(const PM4CmdWaitRegMem&) const;
 };
 @FENCE@
 
@@ -212,23 +276,51 @@ static void TestFenceHandoff() {
         observed.push_back(1); // scene bytes
         observed.push_back(2); // guest label
         observed.push_back(3); // guest interrupt
-    }, true);
+    }, true, {0x4000, 0x12345678, 4});
     assert(observed.empty() && cp.spider_fence.tick == 12 && rasterizer.timeline.waits == 0);
     cp.draw_owner = false;
+    PM4CmdWaitRegMem wait;
+    assert(cp.PendingSpiderFenceSatisfies(wait));
+    wait.ref = 0x79;
+    assert(!cp.PendingSpiderFenceSatisfies(wait));
+    wait.function.value = PM4CmdWaitRegMem::Function::LessThan;
+    assert(cp.PendingSpiderFenceSatisfies(wait));
+    wait.ref = 0x78;
+    assert(!cp.PendingSpiderFenceSatisfies(wait));
+    wait.function.value = PM4CmdWaitRegMem::Function::Equal;
+    wait.mem_space.value = PM4CmdWaitRegMem::MemSpace::Register;
+    assert(!cp.PendingSpiderFenceSatisfies(wait));
+    wait.mem_space.value = PM4CmdWaitRegMem::MemSpace::Memory;
+    wait.address = 0x4004;
+    assert(!cp.PendingSpiderFenceSatisfies(wait));
     assert(!cp.RetireSpiderFence() && observed.empty());
     rasterizer.timeline.done = 12;
     assert(cp.RetireSpiderFence() && cp.cp_progress);
+    wait.address = 0x4000;
+    assert(!cp.PendingSpiderFenceSatisfies(wait));
     assert(observed == (std::vector<u32>{1, 2, 3}));
     assert(cp.RetireSpiderFence() && observed.size() == 3);
 
     cp.draw_owner = true;
-    cp.QueueOrPublishSpiderFence([&] { observed.push_back(4); }, false);
+    cp.QueueOrPublishSpiderFence([&] { observed.push_back(4); }, false, {});
     assert(observed.back() == 4 && !cp.spider_fence.tick);
     rasterizer.copy = 13;
-    cp.QueueOrPublishSpiderFence([&] { observed.push_back(5); }, true);
+    cp.QueueOrPublishSpiderFence([&] { observed.push_back(5); }, true,
+                                 {0x4000, 0xabcdef7800000014, 8});
     cp.draw_owner = false;
+    wait.address = 0x4004;
+    assert(cp.PendingSpiderFenceSatisfies(wait) && observed.back() == 4);
+    wait.address = 0x4008;
+    assert(!cp.PendingSpiderFenceSatisfies(wait));
     assert(cp.RetireSpiderFence(true) && rasterizer.timeline.waits == 1);
     assert(observed.back() == 5);
+    cp.draw_owner = true;
+    rasterizer.copy = 14;
+    cp.QueueOrPublishSpiderFence([&] { observed.push_back(6); }, true, {});
+    cp.draw_owner = false;
+    wait.address = 0x4000;
+    assert(!cp.PendingSpiderFenceSatisfies(wait));
+    assert(cp.RetireSpiderFence(true) && observed.back() == 6);
     assert(CanDecodeBeforeSpiderFence({0, {PM4ItOpcode::Nop}}));
     assert(CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::SetShReg}}));
     assert(!CanDecodeBeforeSpiderFence({3, {PM4ItOpcode::WaitRegMem}}));
@@ -284,6 +376,7 @@ static void TestLinearReadbackBatches() {
 }
 
 int main() {
+    TestRenderAffinity();
     TestLinearReadbackBatches();
     FenceFixture::TestFenceHandoff();
     for (u32 c = 0; c < 256; ++c) {
@@ -359,6 +452,9 @@ int main() {
 '''
     code = (code.replace("@PACKING@", packing).replace("@DECODER@", decoder)
             .replace("@READBACK_BATCH@", batch).replace("@FENCE@", fence)
+            .replace("@WAIT_FUNCTION@", function(wait, "enum class Function"))
+            .replace("@WAIT_TEST@", predicate)
+            .replace("@AFFINITY@", affinity)
             .replace("@CONTEXT_REGS@", registers))
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "daedalus_contracts"

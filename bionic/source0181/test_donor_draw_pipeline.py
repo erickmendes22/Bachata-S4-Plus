@@ -91,6 +91,7 @@ struct ElfInfo {
 };
 }
 struct Settings {bool uffd{};bool IsUserfaultfdTracking()const{return uffd;}} EmulatorSettings;
+struct PM4CmdWaitRegMem;
 namespace Shader {
 enum class SwStage{Vertex=0,Compute=1,Fragment=2};constexpr u32 MaxStageTypes=2;
 struct Info {

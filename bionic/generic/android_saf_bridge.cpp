@@ -6,11 +6,13 @@
 #include <cerrno>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <mutex>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace BachataSaf {
 namespace fs=std::filesystem;
@@ -20,7 +22,18 @@ struct Session {
     std::string socket, token, prefix;
     fs::path shadow;
     std::unordered_map<std::string,int> handles;
+    // Read-only Driveclub game mounts stay fixed for the lifetime of this session.
+    std::unordered_map<std::string, std::vector<Entry>> directories;
+    std::unordered_set<std::string> absent;
+    std::size_t directory_entries{};
+    bool directory_snapshots{};
     bool active=false;
+
+    void ResetDirectories() {
+        directories.clear();
+        absent.clear();
+        directory_entries = 0;
+    }
 };
 Session& S() {static Session s;return s;}
 // Guest aliases are a separate mapping from the SAF broker session; do not
@@ -79,8 +92,11 @@ std::string Remote(const Session& s,std::string_view p) {
         p.empty()?s.prefix:s.prefix+"/"+std::string(p);
 }
 struct Stat {bool directory{};std::uint64_t size{};};
-std::optional<Stat> GetStat(const Session& s,std::string_view rel) {
+constexpr int NotFound = 1; // SAF broker STATUS_NOT_FOUND
+
+std::optional<Stat> GetStat(const Session& s,std::string_view rel,bool* absent=nullptr) {
     auto r=Protocol::Request(s.socket,s.token,1,Remote(s,rel));
+    if (absent) *absent = r.status == NotFound;
     if(r.status!=0 || r.bytes.size()!=17)return std::nullopt;
     return Stat{r.bytes[0]!=0,Protocol::Read64(r.bytes.data()+1)};
 }
@@ -88,8 +104,10 @@ bool GetList(const Session& s,std::string_view rel,std::vector<Entry>& out) {
     auto r=Protocol::Request(s.socket,s.token,2,Remote(s,rel));
     if(r.status!=0 || r.bytes.size()<4)return false;
     const auto count=Protocol::Read32(r.bytes.data());
-    if(count>16384)return false;
+    if(count>16384 || count>(r.bytes.size()-4)/20)return false;
     std::size_t cursor=4;
+    std::vector<Entry> entries;
+    entries.reserve(count);
     for(std::uint32_t i=0;i<count;i++) {
         if(r.bytes.size()-cursor<2)return false;
         const auto len=Protocol::Read16(r.bytes.data()+cursor);cursor+=2;
@@ -101,14 +119,17 @@ bool GetList(const Session& s,std::string_view rel,std::vector<Entry>& out) {
         auto size=Protocol::Read64(r.bytes.data()+cursor);cursor+=8;
         auto modified=static_cast<long long>(Protocol::Read64(r.bytes.data()+cursor));
         cursor+=8;
-        out.push_back(Entry{std::move(name),directory,size,modified});
+        entries.push_back(Entry{std::move(name),directory,size,modified});
     }
-    return cursor==r.bytes.size();
+    if (cursor != r.bytes.size()) return false;
+    out = std::move(entries);
+    return true;
 }
 // Match the working Release's case-insensitive PS4 guest file search in a
 // case-sensitive Android DocumentsProvider. Do NOT synthesize missing files.
 // LIST is used only after an exact STAT/OPEN failed, with bounded depth.
-std::optional<std::string> FindActualCase(const Session& s, std::string_view wanted) {
+std::optional<std::string> FindActualCase(Session& s, std::string_view wanted, bool* absent=nullptr) {
+    if (absent) *absent = false;
     if (!Valid(wanted) || wanted.size()>4096) return std::nullopt;
     auto fold=[](unsigned char c) -> unsigned char {
         return c>='A' && c<='Z' ? static_cast<unsigned char>(c-'A'+'a') : c;
@@ -127,20 +148,35 @@ std::optional<std::string> FindActualCase(const Session& s, std::string_view wan
         const auto segment=wanted.substr(from,slash==wanted.npos?wanted.npos:slash-from);
         if(segment.empty())return std::nullopt;
         std::vector<Entry> found;
-        if(!GetList(s,resolved,found))return std::nullopt;
-        auto exact=std::find_if(found.begin(),found.end(),[&](const Entry& e){
+        const auto* children = &found;
+        if (const auto saved = s.directories.find(resolved); saved != s.directories.end()) {
+            children = &saved->second;
+        } else if (!GetList(s, resolved, found)) {
+            return std::nullopt;
+        } else if (s.directory_snapshots && s.directories.size() < 128 &&
+                   s.directory_entries + found.size() <= 8192) {
+            s.directory_entries += found.size();
+            children = &s.directories.emplace(resolved, std::move(found)).first->second;
+        }
+        auto exact=std::find_if(children->begin(),children->end(),[&](const Entry& e){
             return e.name==segment;
         });
-        if(exact==found.end())exact=std::find_if(found.begin(),found.end(),
+        if(exact==children->end())exact=std::find_if(children->begin(),children->end(),
             [&](const Entry& e){return insensitive(e.name,segment);});
-        if(exact==found.end())return std::nullopt;
-        if(slash!=wanted.npos&&!exact->directory)return std::nullopt;
+        if (exact == children->end() || (slash != wanted.npos && !exact->directory)) {
+            if (absent) *absent = true;
+            return std::nullopt;
+        }
         if(!resolved.empty())resolved+='/';
         resolved+=exact->name;
         if(slash==wanted.npos)return resolved;
         from=slash+1;
     }
     return std::nullopt;
+}
+void RememberAbsent(Session& s, const std::string& path, bool broker_absent, bool list_absent) {
+    if (s.directory_snapshots && broker_absent && list_absent &&
+        path.size() <= 512 && s.absent.size() < 16384) s.absent.emplace(path);
 }
 void Warn(const char* event,std::string_view path,int error=0) {
     std::fprintf(stderr,"BIONIC_SAF_%s relative=%.*s code=%d\n",
@@ -154,6 +190,8 @@ bool Configure(const std::string& socket,const std::string& token,
     std::scoped_lock lk(s.lock);
     for(auto& [key,fd]:s.handles)close(fd);
     s.handles.clear();s.active=false;s.prefix.clear();
+    s.directory_snapshots = false;
+    s.ResetDirectories();
     { std::scoped_lock alias_lock{AliasLock()};AliasMap().clear(); }
     s.socket=socket;s.token=token;
     s.shadow=storage/(".bachata-saf-fex-"+std::to_string(getpid()));
@@ -195,6 +233,13 @@ bool Configure(const std::string& socket,const std::string& token,
     return true;
 }
 bool Enabled(){auto& s=S();std::scoped_lock lk(s.lock);return s.active;}
+void SetDirectorySnapshots(bool enabled) {
+    auto& s = S();
+    std::scoped_lock lock{s.lock};
+    s.ResetDirectories();
+    const auto* option = std::getenv("BB_FILE_MISS_CACHE");
+    s.directory_snapshots = enabled && (!option || option[0] != '0');
+}
 void RegisterGuestAlias(std::string_view source_guest,std::string_view alias_guest) {
     // Only the actual game-root virtual mounts may be forwarded into the
     // selected SAF game provider. Never alias another or absolute host path.
@@ -214,7 +259,7 @@ std::optional<fs::path> Resolve(std::string_view guest) {
     if(!relative)return std::nullopt;
     auto& s=S();
     std::scoped_lock lk(s.lock);
-    if(!s.active)return std::nullopt;
+    if(!s.active || s.absent.contains(*relative))return std::nullopt;
     auto canonical=*relative;
     auto meta=GetStat(s,canonical);
     if(!meta) {
@@ -270,11 +315,16 @@ bool StatPath(std::string_view guest, bool* is_directory) {
     if (!relative) return false;
     auto& s = S();
     std::scoped_lock lk(s.lock);
-    if (!s.active) return false;
-    auto meta = GetStat(s, *relative);
+    if (!s.active || s.absent.contains(*relative)) return false;
+    bool broker_absent = false;
+    auto meta = GetStat(s, *relative, &broker_absent);
     if(!meta) {
-        if(const auto actual=FindActualCase(s,*relative))
+        bool list_absent = false;
+        if(const auto actual=FindActualCase(s,*relative,&list_absent)) {
             meta=GetStat(s,*actual);
+        } else {
+            RememberAbsent(s, *relative, broker_absent, list_absent);
+        }
     }
     if (!meta) return false;
     if (is_directory) *is_directory = meta->directory;
@@ -303,13 +353,16 @@ std::optional<int> OpenFd(std::string_view guest) {
     if(!relative)return std::nullopt;
     auto& s=S();
     std::scoped_lock lk(s.lock);
-    if(!s.active)return std::nullopt;
+    if(!s.active || s.absent.contains(*relative))return std::nullopt;
     std::string canonical=*relative;
     auto reply=Protocol::Request(s.socket,s.token,3,Remote(s,canonical));
     if((reply.status!=0 || reply.fd<0)) {
-        if(const auto actual=FindActualCase(s,canonical)) {
+        bool list_absent = false;
+        if(const auto actual=FindActualCase(s,canonical,&list_absent)) {
             canonical=*actual;
             reply=Protocol::Request(s.socket,s.token,3,Remote(s,canonical));
+        } else {
+            RememberAbsent(s, *relative, reply.status == NotFound, list_absent);
         }
     }
     if(reply.status!=0 || reply.fd<0) {
@@ -335,6 +388,8 @@ std::optional<int> DuplicateFd(const fs::path& host) {
 void Shutdown() {
     auto& s=S();std::scoped_lock lk(s.lock);
     s.active=false;
+    s.directory_snapshots = false;
+    s.ResetDirectories();
     for(auto& [key,fd]:s.handles)close(fd);
     s.handles.clear();
     std::error_code ec;

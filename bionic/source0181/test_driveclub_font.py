@@ -96,12 +96,32 @@ inline struct Settings {
 } EmulatorSettings;
 """,
     "core/file_sys/fs.h": """#pragma once
+#include <algorithm>
+#include <cstring>
 #include <memory>
 #include <string_view>
+#include <vector>
 #include "common/types.h"
 namespace Core::FileSys {
-struct File { u64 Size() const { return 0; } s64 Read(void*, u64) { return 0; } };
-struct MntPoints { std::unique_ptr<File> Open(std::string_view) { return {}; } };
+struct File {
+    std::vector<u8> data;
+    size_t pos{};
+    u64 Size() const { return data.size(); }
+    s64 Read(void* out, u64 size) {
+        const size_t count = std::min<size_t>({size, data.size() - pos, 4096});
+        std::memcpy(out, data.data() + pos, count);
+        pos += count;
+        return count;
+    }
+};
+struct MntPoints {
+    std::vector<u8> data;
+    std::unique_ptr<File> Open(std::string_view path) {
+        if (path != "/app0/newui/fonts/tradchinese-dfheistdw7-gb.ttf" &&
+            path != "/app0/font_override.ttf") return {};
+        return std::make_unique<File>(File{data});
+    }
+};
 }
 """,
     "core/guest_cpu/hle_call_adapter.h": """#pragma once
@@ -174,6 +194,29 @@ int main(int argc, char** argv) {
     if (argc == 2) {
         std::ifstream input(argv[1], std::ios::binary);
         const std::vector<u8> font{std::istreambuf_iterator<char>(input), {}};
+        auto* mount = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+        mount->data = font;
+        assert(setenv("BB_FONT_CJK_FALLBACK", "/app0/missing_override.ttf", 1) == 0);
+        LoadFallback();
+        assert(tried_fallback && !fallback);
+        tried_fallback = false;
+        assert(setenv("BB_FONT_CJK_FALLBACK", "/app0/font_override.ttf", 1) == 0);
+        LoadFallback();
+        assert(fallback && stbtt_FindGlyphIndex(&fallback->info, 'A'));
+        fallback.reset();
+        tried_fallback = false;
+        assert(setenv("BB_FONT_CJK_FALLBACK", argv[1], 1) == 0);
+        LoadFallback();
+        assert(fallback && stbtt_FindGlyphIndex(&fallback->info, 'A'));
+        fallback.reset();
+        tried_fallback = false;
+        assert(setenv("BB_FONT_CJK_FALLBACK", "off", 1) == 0);
+        LoadFallback();
+        assert(!fallback);
+        tried_fallback = false;
+        assert(unsetenv("BB_FONT_CJK_FALLBACK") == 0);
+        LoadFallback();
+        assert(fallback && stbtt_FindGlyphIndex(&fallback->info, 'A'));
         assert(OpenMemory(library, font.data(), font.size(), nullptr, &face) == 0);
         assert(BindRenderer(face, renderer) == 0);
         assert(SetScale(face, 24, 24) == 0 && SetRenderScale(face, 24, 24) == 0);

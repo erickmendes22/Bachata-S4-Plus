@@ -63,3 +63,106 @@ def apply(root: Path) -> None:
         if header not in text:
             raise ValueError("Spider-Man streaming map includes changed")
     path.write_text(text)
+
+    thread = "common/thread.cpp"
+    edit(thread, 'namespace Common {', """#ifdef __ANDROID__
+#include <array>
+#include <charconv>
+#include <cstdlib>
+#include <fstream>
+
+#include "common/bachata_compat_profile.h"
+#endif
+
+namespace Common {
+
+#ifdef __ANDROID__
+namespace {
+""" + RENDER_AFFINITY + """
+} // namespace
+#endif""")
+    edit(thread, """    // Linux limits thread names to 15 characters""", """#ifdef __ANDROID__
+    ApplyDaedalusRenderAffinity(name);
+#endif
+    // Linux limits thread names to 15 characters""")
+
+
+RENDER_AFFINITY = r'''
+bool IsPortRenderThread(std::string_view name) {
+    return name == "shadPS4:GpuCommandProcessor" || name == "shadPS4:GpuDraw" ||
+           name == "shadPS4:GpuRecorder" || name == "shadPS4:SwapPresent" ||
+           name == "shadPS4:PresentThread";
+}
+
+cpu_set_t DefaultRenderMask(const cpu_set_t& allowed, const std::array<u32, 64>& frequencies) {
+    cpu_set_t selected{};
+    u32 slowest = UINT32_MAX;
+    u32 fastest = 0;
+    for (unsigned cpu = 0; cpu < frequencies.size(); ++cpu) {
+        const auto frequency = frequencies[cpu];
+        if (!frequency || !CPU_ISSET(cpu, &allowed)) continue;
+        slowest = std::min(slowest, frequency);
+        fastest = std::max(fastest, frequency);
+    }
+    // The Port only isolates rendering from a little cluster. On 8 Elite
+    // tiers this leaves all permitted cores available to the scheduler.
+    if (u64(slowest) * 4 >= u64(fastest) * 3) return selected;
+    for (unsigned cpu = 0; cpu < frequencies.size(); ++cpu) {
+        if (frequencies[cpu] > slowest && CPU_ISSET(cpu, &allowed)) CPU_SET(cpu, &selected);
+    }
+    return selected;
+}
+
+cpu_set_t ExplicitRenderMask(const cpu_set_t& allowed, std::string_view text) {
+    cpu_set_t selected{};
+    while (!text.empty()) {
+        const auto take_cpu = [&text](unsigned& cpu) {
+            const auto result = std::from_chars(text.data(), text.data() + text.size(), cpu);
+            if (result.ec != std::errc{} || cpu >= CPU_SETSIZE) return false;
+            text.remove_prefix(result.ptr - text.data());
+            return true;
+        };
+        unsigned first{}, last{};
+        if (!take_cpu(first)) return {};
+        last = first;
+        if (text.starts_with('-')) {
+            text.remove_prefix(1);
+            if (!take_cpu(last) || last < first) return {};
+        }
+        for (unsigned cpu = first; cpu <= last; ++cpu) {
+            if (CPU_ISSET(cpu, &allowed)) CPU_SET(cpu, &selected);
+        }
+        if (text.empty()) break;
+        if (!text.starts_with(',') || text.size() == 1) return {};
+        text.remove_prefix(1);
+    }
+    return selected;
+}
+
+void ApplyDaedalusRenderAffinity(std::string_view name) {
+    if (Libraries::Kernel::g_curthread || !IsPortRenderThread(name) ||
+        !(BachataCompat::SpiderMan() || BachataCompat::EldenRing())) return;
+    cpu_set_t allowed{};
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return;
+    const auto* explicit_mask = std::getenv("BB_RENDER_CPUS");
+    cpu_set_t selected{};
+    if (explicit_mask && *explicit_mask) {
+        selected = ExplicitRenderMask(allowed, explicit_mask);
+    } else {
+        static const auto frequencies = [] {
+            std::array<u32, 64> result{};
+            for (unsigned cpu = 0; cpu < result.size(); ++cpu) {
+                std::ifstream input(fmt::format(
+                    "/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", cpu));
+                input >> result[cpu];
+            }
+            return result;
+        }();
+        selected = DefaultRenderMask(allowed, frequencies);
+    }
+    if (CPU_COUNT(&selected) && !CPU_EQUAL(&selected, &allowed) &&
+        sched_setaffinity(0, sizeof(selected), &selected) == 0) {
+        LOG_INFO(Common, "Daedalus render affinity for {}: {} CPUs", name, CPU_COUNT(&selected));
+    }
+}
+'''

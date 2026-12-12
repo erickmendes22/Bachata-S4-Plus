@@ -310,8 +310,8 @@ for label, (old, new) in mutations.items():
     variants.append((label, program.replace(prefix, prefix.replace(old, new, 1), 1), False))
 for label, old, new in (
     ("lost_wait_mask", "return (value & mask) == ref;", "return value == ref;"),
-    ("masked_wait_observation", "if (observed) *observed = value;\n        switch (function.Value())",
-     "if (observed) *observed = value & mask;\n        switch (function.Value())"),
+    ("masked_wait_observation", "if (observed) *observed = value;\n        return TestValue(value);",
+     "if (observed) *observed = value & mask;\n        return TestValue(value);"),
 ):
     assert program.count(old) == 1, (label, program.count(old))
     variants.append((label, program.replace(old, new, 1), False))

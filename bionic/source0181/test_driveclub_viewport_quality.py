@@ -156,6 +156,8 @@ def main():
     cli.add_argument("--driveclub-port", type=Path)
     args = cli.parse_args()
     src = (args.source / "src").resolve()
+    emulator = (src / "emulator.cpp").read_text()
+    assert "BachataSaf::SetDirectorySnapshots(BachataCompat::IsDriveclub(id));" in emulator
     mount = (src / "core/file_sys/fs.cpp").read_text()
     apply = function(mount, "bool MntPoints::ApplyDriveclubQualityPatch(")
     opened = function(mount, "std::unique_ptr<IFile> MntPoints::Open(std::string_view guest_path,\n")

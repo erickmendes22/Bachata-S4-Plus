@@ -18,6 +18,8 @@
 namespace {
 std::string g_local_file;
 std::string g_last_open;
+unsigned g_requests{}, g_lists{};
+bool g_fail_next_list{}, g_deny_recovered{}, g_have_recovered{};
 void Be32(std::vector<std::uint8_t>& x, unsigned n) {
     for (int s=24;s>=0;s-=8) x.push_back((n>>s)&255u);
 }
@@ -28,7 +30,8 @@ bool Directory(std::string_view path) {
     return path.empty()||path=="sce_sys"||path=="gra"||path=="gra/shader";
 }
 bool File(std::string_view path) {
-    return path=="sce_sys/param.sfo" || path=="gra/shader/shader.GNM.phyre";
+    return path=="sce_sys/param.sfo" || path=="gra/shader/shader.GNM.phyre" ||
+           (g_have_recovered && path=="gra/shader/recovered.rpk");
 }
 std::vector<std::uint8_t> BuildResponseList(std::string_view path) {
     std::string leaf;
@@ -62,6 +65,7 @@ std::uint64_t Read64(const std::uint8_t* p) {
     return (std::uint64_t(Read32(p))<<32)|Read32(p+4);
 }
 Reply Request(const std::string&,const std::string&,int opcode,std::string_view path) {
+    ++g_requests;
     Reply ret;
     if(opcode==1 && (Directory(path)||File(path))){
         ret.status=0;
@@ -69,10 +73,17 @@ Reply Request(const std::string&,const std::string&,int opcode,std::string_view 
         Be64(ret.bytes,File(path)?64:0);
         Be64(ret.bytes,0);
     } else if(opcode==2){
+        ++g_lists;
+        if (g_fail_next_list) {
+            g_fail_next_list = false;
+            return ret; // a failed query may not become a negative cache entry
+        }
         ret.status=0;ret.bytes=BuildResponseList(path);
     } else if(opcode==3 && File(path)){
         ret.fd=::open(g_local_file.c_str(),O_RDONLY|O_CLOEXEC);
         if(ret.fd>=0){ret.status=0;g_last_open=path;}
+    } else {
+        ret.status = g_deny_recovered && path=="gra/shader/recovered.rpk" ? 3 : 1;
     }
     return ret;
 }
@@ -103,6 +114,36 @@ int main(int argc,char** argv) {
     assert(files.size()==1&&files[0].name=="shader.GNM.phyre");
     auto host=BachataSaf::Resolve("PhyreFIOS2/gra/shader/shader.GNM.phyre");
     assert(host && std::filesystem::exists(*host));
+
+    const auto undefined = "/app0/gra/shader/absent.rpk";
+    assert(!BachataSaf::StatPath(undefined));
+    const auto unconfigured_requests = g_requests;
+    assert(!BachataSaf::StatPath(undefined) && g_requests > unconfigured_requests);
+    BachataSaf::SetDirectorySnapshots(true);
+    g_fail_next_list = true;
+    assert(!BachataSaf::StatPath(undefined));
+    const auto after_failed_list = g_requests;
+    assert(!BachataSaf::StatPath(undefined) && g_requests > after_failed_list);
+    const auto after_absent = g_requests;
+    assert(!BachataSaf::StatPath(undefined) && !BachataSaf::OpenFd(undefined));
+    assert(g_requests == after_absent);
+    const auto after_lists = g_lists;
+    assert(!BachataSaf::OpenFd("/hostapp/gra/shader/another.rpk"));
+    assert(g_lists == after_lists); // reuse all three validated directory snapshots
+    auto case_fd = BachataSaf::OpenFd("/app0/GRA/SHADER/shader.gnm.phyre");
+    assert(case_fd && g_lists == after_lists && g_last_open == "gra/shader/shader.GNM.phyre");
+    ::close(*case_fd);
+    g_deny_recovered = true;
+    const auto restored = "/app0/gra/shader/recovered.rpk";
+    assert(!BachataSaf::StatPath(restored));
+    g_have_recovered = true;
+    auto recovered = BachataSaf::OpenFd(restored);
+    assert(recovered && *recovered >= 0); // access denial cannot be cached as absence
+    ::close(*recovered);
+    assert(BachataSaf::Configure("test-socket","test-token",scratch,scratch));
+    BachataSaf::SetDirectorySnapshots(true);
+    const auto after_reset = g_requests;
+    assert(!BachataSaf::StatPath(undefined) && g_requests > after_reset);
     BachataSaf::Shutdown();
     std::puts("BACHATA_RELEASE026_FIOS_ALIAS_SAF_STAT_LIST_OPEN_PASS");
 }

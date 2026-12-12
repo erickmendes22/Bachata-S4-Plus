@@ -32,6 +32,7 @@ def build_fixture(source):
     pm4 = (root / "video_core/amdgpu/pm4_cmds.h").read_text()
     packet = pm4[pm4.index("struct PM4CmdWaitRegMem {"):]
     actual_test = block(packet, "bool Test(").replace("bool Test(", "bool RealTest(", 1)
+    actual_test += "\n" + block(packet, "bool TestValue(")
     wait_case = block(cp, "case PM4ItOpcode::WaitRegMem: {")
     assert "BACHATA_SOTC_COOPERATIVE_VO_WAIT" in wait_case
     assert "std::atomic<u32> num_mapped_queues{1u};" in ch

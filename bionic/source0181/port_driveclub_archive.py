@@ -8,19 +8,29 @@ def apply(root: Path) -> None:
     shutil.copyfile(Path(__file__).with_name("driveclub") / "datx.h", fs / "driveclub_archive.h")
 
     def edit(filename: str, old: str, new: str) -> None:
-        path = fs / filename
+        path = root / "src" / filename
         data = path.read_text()
         if data.count(old) != 1:
             raise ValueError(f"DRIVECLUB mount anchor changed in {filename}: {old[:90]!r}")
         path.write_text(data.replace(old, new))
 
-    edit("fs.h", "#include <memory>", "#include <map>\n#include <memory>")
-    edit("fs.h", "class MntPoints {", """namespace DriveclubArchive {
+    edit("emulator.cpp",
+         '#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n#include "core/libraries/libc_internal/libc_internal.h"',
+         '#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n#include "android_saf_bridge.h"\n'
+         '#include "common/bachata_title_ids.h"\n#include "core/libraries/libc_internal/libc_internal.h"')
+    edit("emulator.cpp", "    game_info.game_serial = id;",
+         """    game_info.game_serial = id;
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    BachataSaf::SetDirectorySnapshots(BachataCompat::IsDriveclub(id));
+#endif""")
+
+    edit("core/file_sys/fs.h", "#include <memory>", "#include <map>\n#include <memory>")
+    edit("core/file_sys/fs.h", "class MntPoints {", """namespace DriveclubArchive {
 class DatxIndex;
 }
 
 class MntPoints {""")
-    edit("fs.h", "    std::vector<MntPair> m_mnt_pairs;", """    std::vector<MntPair> m_mnt_pairs;
+    edit("core/file_sys/fs.h", "    std::vector<MntPair> m_mnt_pairs;", """    std::vector<MntPair> m_mnt_pairs;
     std::unique_ptr<IFile> OpenDriveclubPack(std::string_view path);
     void ResetDriveclubArchive();
     std::map<std::string, std::shared_ptr<const DriveclubArchive::DatxIndex>> driveclub_indices;
@@ -28,7 +38,7 @@ class MntPoints {""")
     size_t driveclub_pack_bytes{};
     u64 driveclub_mount_generation{};
 """)
-    edit("fs.cpp", '#include "core/file_sys/fs.h"',
+    edit("core/file_sys/fs.cpp", '#include "core/file_sys/fs.h"',
          '#include "core/file_sys/fs.h"\n#include "core/file_sys/driveclub_archive.h"\n'
          '#include "common/bachata_title_ids.h"\n#include "common/elf_info.h"')
 
@@ -41,11 +51,11 @@ class MntPoints {""")
         ("    m_mnt_pairs.clear();", None),
     ):
         call = f"if ({condition}) ResetDriveclubArchive();" if condition else "ResetDriveclubArchive();"
-        edit("fs.cpp", anchor, anchor + "\n    " + call)
+        edit("core/file_sys/fs.cpp", anchor, anchor + "\n    " + call)
 
-    edit("fs.cpp", "bool MntPoints::Exists(std::string_view guest_path) {", METHODS +
+    edit("core/file_sys/fs.cpp", "bool MntPoints::Exists(std::string_view guest_path) {", METHODS +
          "\nbool MntPoints::Exists(std::string_view guest_path) {")
-    edit("fs.cpp", """    return BachataSaf::StatPath(*corrected);
+    edit("core/file_sys/fs.cpp", """    return BachataSaf::StatPath(*corrected);
 #else
     return false;
 #endif
@@ -53,7 +63,7 @@ class MntPoints {""")
 #endif
     return UsesDriveclubArchive(*corrected) && Open(*corrected) != nullptr;
 }""")
-    edit("fs.cpp", """        return OpenSafGuestFile(*corrected);
+    edit("core/file_sys/fs.cpp", """        return OpenSafGuestFile(*corrected);
     }
 #endif
     return nullptr;
