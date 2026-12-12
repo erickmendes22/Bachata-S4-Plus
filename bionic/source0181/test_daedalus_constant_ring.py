@@ -11,10 +11,12 @@ parser.add_argument("--source", type=Path, required=True)
 vk = parser.parse_args().source / "src/video_core/renderer_vulkan"
 ring = (vk / "vk_constant_ring.h").read_text()
 rasterizer = (vk / "vk_rasterizer.cpp").read_text()
-assert "elden_constants->NextEpochIfFull()" in rasterizer
-assert "elden_constants->Stamp()" in rasterizer
+assert "daedalus_constants->NextEpochIfFull()" in rasterizer
+assert "daedalus_constants->Stamp()" in rasterizer
+assert "(BachataCompat::EldenRing() || BachataCompat::SpiderMan()) &&" in rasterizer
+assert "liverpool->DrawPipelineEnabled();" in rasterizer
 assert rasterizer.index("texture_cache.ResolveImageReadbacks(address, size, true);",
-                        rasterizer.index("bool Rasterizer::BindEldenConstants(")) < rasterizer.index(
+                        rasterizer.index("bool Rasterizer::BindDaedalusConstants(")) < rasterizer.index(
                             "ring.Copy(address, std::span(snapshot).first(size), alignment)")
 
 cpp = r'''
@@ -103,4 +105,4 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=undefined", str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-print("BACHATA_ELDEN_CONSTANT_RING_PASS")
+print("BACHATA_DAEDALUS_CONSTANT_RING_PASS")

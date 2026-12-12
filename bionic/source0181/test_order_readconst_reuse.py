@@ -637,7 +637,7 @@ def main() -> None:
     bound += "            " + bind[null_binding + len("else "):
                                    bind.index("                if (size != vsharp.GetSize())")]
     # This standalone size fixture models the normal binding after a ring miss.
-    ring_guard = bound.index("else if (!BindEldenConstants")
+    ring_guard = bound.index("else if (!BindDaedalusConstants")
     ring_fallback = bound.index("{", bound.index("alignment, binding, push_data", ring_guard))
     bound = bound[:ring_guard] + "else " + bound[ring_fallback:]
     bound = bound.replace("                buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);",

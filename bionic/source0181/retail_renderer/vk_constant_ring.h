@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Elden Ring Android Port constant ring. The FEX recorder owns allocations and
+// Constant ring shared by the Elden Ring and Spider-Man Android ports. The FEX recorder owns allocations and
 // stamps each completed draw. Epochs retain immutable copies until GPU retirement.
 
 #pragma once
@@ -30,7 +30,7 @@ public:
 
     ConstantRing(const Instance& instance, Scheduler& scheduler_)
         : scheduler{scheduler_}, atom_size{instance.NonCoherentAtomSize()},
-          buffer{instance, 0, Capacity, RingMemoryType(), "Elden Ring constant ring"} {
+          buffer{instance, 0, Capacity, RingMemoryType(), "Daedalus constant ring"} {
         ASSERT(!buffer.mapped_data.empty());
     }
 
