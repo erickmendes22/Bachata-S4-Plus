@@ -210,7 +210,38 @@ void TestFragmentedType3() {
         cp.Feed(std::span(packet).subspan(cut));
         assert(cp.queue.tmp_dwords==0&&cp.nops==1&&cp.read_pointer==words);++cases;
     }
+    for(u32 words:{7u,1025u,16384u}){
+        Probe cp;std::vector<u32> packet(words,0);
+        WriteHeader<PM4ItOpcode::Nop>(packet.data(),words-1);
+        for(u32 i=0;i<words;i++){
+            cp.Feed(std::span(packet).subspan(i,1));
+            assert(cp.read_pointer==(i+1)%4096 && cp.nops==(i+1==words?1u:0u));
+        }
+        assert(cp.queue.tmp_dwords==0);++cases;
+    }
     std::cout<<"SOTC_ASC_TYPE3_FRAGMENT cases="<<cases<<" ownership/length/read-pointer=PASS\n";
+}
+void TestCapturedRelease() {
+    for (const auto sel:{DataSelect::Data32Low,DataSelect::Data64,
+                         DataSelect::GpuClock64,DataSelect::PerfCounter}) {
+        u64 label=0;
+        auto packet=std::bit_cast<PM4CmdReleaseMem>(Release(label,0x12345678));
+        packet.data_hi=0xabcd;
+        packet.data_sel.Assign(sel);
+        const auto captured=packet;
+        packet.data_lo=0;
+        unsigned phase=0;
+        captured.SignalFence([&]{assert(phase==1);++phase;},
+            [](VAddr,u16,u16){assert(false);},
+            [&](void* address,u64 value,u32 size){
+                assert(phase==0 && address==&label && size==(sel==DataSelect::Data32Low?4:8));
+                ++phase;std::memcpy(address,&value,size);
+            });
+        assert(phase==2);
+        assert(label==(sel==DataSelect::Data32Low ? 0x12345678ull :
+            sel==DataSelect::Data64 ? 0xabcd12345678ull :
+            sel==DataSelect::GpuClock64 ? 123ull : 456ull));
+    }
 }
 void TestObservedPredicates() {
     struct Case {u32 raw,mask,reference,expected_functions;};
@@ -278,6 +309,7 @@ int main() {
     AmdGpu::TestAllPaddingCountBits();
     AmdGpu::TestDoublePaddingAndIb();
     AmdGpu::TestFragmentedType3();
+    AmdGpu::TestCapturedRelease();
     AmdGpu::TestObservedPredicates();
 }
 '''

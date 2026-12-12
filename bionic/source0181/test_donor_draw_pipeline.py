@@ -19,6 +19,8 @@ args = parser.parse_args()
 subprocess.run([sys.executable, str(Path(__file__).with_name("test_donor_pm4_indirect.py")),
                 "--source", args.source], check=True)
 src = Path(args.source).resolve() / "src"
+from test_driveclub_write_data import check as check_drive_words
+check_drive_words(src)
 lp = (src / "video_core/amdgpu/liverpool.cpp").read_text()
 lh = (src / "video_core/amdgpu/liverpool.h").read_text()
 ph = (src / "video_core/renderer_vulkan/vk_pipeline_common.h").read_text()
@@ -41,8 +43,12 @@ sc = (src / "video_core/renderer_vulkan/vk_scheduler.cpp").read_text()
 submit = sc[sc.index("void Scheduler::SubmitExecution("):]
 assert submit.index("DrainDrawPipe();") < submit.index("work_semaphore.NextTick()")
 compute=lp[lp.index("Liverpool::Task Liverpool::ProcessCompute("):]
-assert "ASC side effects are synchronous barriers" in compute
-assert "if(draw_pending_writes)DrainDrawQueue();" in compute
+assert "OrderGuestRead(VAddr(acb.data()), acb.size_bytes())" in compute
+assert "if(draw_pending_writes && draw_writes.unknown)DrainDrawQueue();" in compute
+assert "!= DataSelect::GdsMemStore" in compute
+assert "task.handle.destroy();" in compute
+owned=compute[compute.index("QueueGpuTask([this,release=*release_mem,pipe_id=queue.pipe_id]"):]
+assert owned.index("rasterizer->OnFence()") < owned.index("release.SignalFence(") < owned.index("WriteFenceValue(")
 rp = (src / "video_core/renderer_vulkan/vk_rasterizer.cpp").read_text()
 assert "liverpool->DrawVertexBuffers()" in rp
 assert "selected?prepared:pipeline_cache.GetGraphicsPipeline" in rp
@@ -73,7 +79,7 @@ HARNESS = r'''
 namespace Core {
 struct Memory {
     static Memory* Instance(){static Memory m;return &m;}
-    std::uint64_t gen=1;
+    std::uint64_t gen=2;
     std::atomic<bool> alias_read{};
     auto MappingGeneration() const {return gen;}
     bool OrderedPhysicalSpan(std::uint64_t addr,std::uint64_t size,std::uint64_t& physical){
@@ -105,7 +111,7 @@ struct ElfInfo {
 };
 }
 struct Settings {bool uffd{};bool IsUserfaultfdTracking()const{return uffd;}} EmulatorSettings;
-struct PM4CmdWaitRegMem;
+struct PM4CmdWaitRegMem;struct PM4DmaData;
 namespace Shader {
 enum class SwStage{Vertex=0,Compute=1,Fragment=2};constexpr u32 MaxStageTypes=2;
 struct Info {
@@ -395,7 +401,7 @@ int main(){
         assert(cp.draw_writes.Dependency(memory,0x13fff,2)==2);
         assert(cp.draw_writes.Dependency(memory,0x14000,4)==0);
         assert(cp.draw_writes.Dependency(memory,1,4)==UINT64_MAX);
-        ++memory.gen;
+        memory.gen+=2;
         assert(cp.draw_writes.Dependency(memory,0x14000,4)==UINT64_MAX);
         renderer.hold=false;
         cp.DrainDrawQueue();
@@ -426,6 +432,19 @@ int main(){
     }
     {
         auto& memory=*Core::Memory::Instance();
+        const auto independent = [&](VAddr addr, u64 generation){
+            return BachataOrder::IndependentSceneRead(memory,addr,256,0x90000,8,0x200000,65536,generation);
+        };
+        assert(independent(0x400000,memory.gen));
+        assert(!independent(0x400000,memory.gen+2));
+        assert(!independent(0x1090000,memory.gen)); // label alias
+        assert(!independent(0x10f0000,memory.gen)); // widened invalidation
+        assert(!independent(0x1200000,memory.gen)); // scene alias
+        assert(!independent(0x1ffffc,memory.gen)); // tail overlaps
+        assert(!independent(0x100,memory.gen)); // unmapped
+        ++memory.gen;
+        assert(!independent(0x400000,memory.gen));
+        ++memory.gen;
         BachataOrder::Writes w;
         w.Track(memory,0x10000,4,5);
         w.Track(memory,0x20000,16,7);

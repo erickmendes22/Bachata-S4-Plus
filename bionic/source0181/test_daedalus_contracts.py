@@ -48,7 +48,10 @@ def main() -> None:
     decode = gfx[gfx.index("const bool owned_pm4"):gfx.index("switch (type)")]
     assert decode.index("if (!owned_pm4)") < decode.index("DrainDrawQueue();") < \
         decode.index("RetireSpiderFence()") < decode.index("ReadPm4Packet(dcb)")
-    use = decode[decode.index("if (owned_pm4 && !CanDecodeBeforeSpiderFence"):]
+    assert decode.index("OrderGuestRead(") < decode.index("IndependentSpiderCommands(") < decode.index("ReadPm4Packet(dcb)")
+    assert "!spider_fence.label.interrupt" in decode
+    use = decode[decode.index("if ((owned_pm4 || independent_pm4) && !CanDecodeBeforeSpiderFence"):]
+    assert use.index("RetireSpiderFence()") < use.index("if (independent_pm4) continue;")
     assert use.index("DrainDrawQueue();") < use.index("PendingSpiderFenceSatisfies") < \
         use.index("RetireSpiderFence()")
     assert "RetireSpiderFence(true);" in function(liverpool, "void Liverpool::ProcessCommands(")

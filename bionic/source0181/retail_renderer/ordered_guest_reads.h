@@ -42,7 +42,7 @@ struct Writes {
         if (unknown) return;
         if (!count) generation = memory.MappingGeneration();
         Word physical{};
-        if (!address || !size || size > UINT64_MAX-address || count == pending.size() ||
+        if ((generation & 1) || !address || !size || size > UINT64_MAX-address || count == pending.size() ||
             !memory.OrderedPhysicalSpan(address, size, physical) ||
             size > UINT64_MAX-physical || generation != memory.MappingGeneration()) {
             unknown = true;
@@ -56,7 +56,7 @@ struct Writes {
         if (unknown) return UINT64_MAX;
         if (!count) return 0;
         Word physical{};
-        if (!address || !size || size > UINT64_MAX-address ||
+        if ((generation & 1) || !address || !size || size > UINT64_MAX-address ||
             !memory.OrderedPhysicalSpan(address, size, physical) ||
             size > UINT64_MAX-physical || generation != memory.MappingGeneration())
             return UINT64_MAX;
@@ -67,4 +67,19 @@ struct Writes {
         return 0;
     }
 };
+
+template<class Memory>
+bool IndependentSceneRead(Memory& memory, Word commands, Word bytes, Word label,
+                          Word width, Word scene, Word extent, Word generation) {
+    constexpr Word window = 512 * 1024;
+    if (!label || (width != 4 && width != 8) || (label & 3) ||
+        label > UINT64_MAX-width || extent < 256*128*2 || (generation & 1) ||
+        memory.MappingGeneration() != generation) return false;
+    const Word first = label & ~(window-1);
+    // InvalidateMemory can download a 512 KiB window or a wider request.
+    Writes writes;
+    writes.Track(memory, first, std::max(window, label-first+width), 1);
+    writes.Track(memory, scene, extent, 1);
+    return !writes.Dependency(memory,commands,bytes) && memory.MappingGeneration()==generation;
+}
 }

@@ -156,3 +156,65 @@ void Liverpool::OrderGuestRead(VAddr address, u64 size) {
             if (draw_pending_writes) OrderGuestRead(VAddr(dcb.data()), dcb.size_bytes());''')
     edit(lp, '            if (draw_pending_writes) DrainDrawQueue();\n            if (type == 3',
          '            if (draw_pending_writes && draw_writes.unknown) DrainDrawQueue();\n            if (type == 3')
+
+    # While the CP owns publication a non-interrupting scene fence is
+    # immutable. A borrowed stream must be checked before even the header
+    # is touched, including the fallback readback and invalidation window.
+    tc = 'video_core/texture_cache/texture_cache'
+    anchor = '    std::optional<u64> StageSpiderFenceReadback();'
+    edit(tc+'.h', anchor, anchor+'''
+    bool IndependentSpiderCommands(VAddr commands, u64 size, VAddr label, u32 width, u64 tick);''')
+    anchor = 'std::optional<u64> TextureCache::StageSpiderFenceReadback() {'
+    edit(tc+'.cpp', anchor, '''bool TextureCache::IndependentSpiderCommands(VAddr commands, u64 size, VAddr label, u32 width, u64 tick) {
+    std::scoped_lock image_lock{mutex};
+    std::scoped_lock downloads{download_images_mutex};
+    const auto& staged = spider_scene_readback;
+    if (!staged.staging.buffer || staged.tick != tick || download_images.size() != 1) return false;
+    const auto& image = slot_images[*download_images.begin()];
+    if (image.image_uid != staged.image_uid || !IsSpiderSceneReadbackImage(image) ||
+        image.backing->backing_uid != staged.backing_uid ||
+        !runtime.SpiderReadbackUnchanged(staged.backing_uid)) return false;
+    return BachataOrder::IndependentSceneRead(*Core::Memory::Instance(), commands, size,
+        label, width, image.info.guest_address, image.info.guest_size, staged.mapping_generation);
+}
+
+''' + anchor)
+    p = src / (tc+'.cpp')
+    p.write_text('#include "common/ordered_guest_reads.h"\n' + p.read_text())
+    edit(lh, '        u32 bytes{};\n    };\n    void QueueOrPublishSpiderFence',
+         '        u32 bytes{};\n        bool interrupt{};\n    };\n    void QueueOrPublishSpiderFence')
+    anchor = '                    QueueOrPublishSpiderFence([this, value] {\n                        const auto* event_eop=&value;'
+    edit(lp, anchor, '''                    label.interrupt = value.int_sel.Value() != InterruptSelect::None;
+''' + anchor)
+    anchor = '        if (!owned_pm4) {\n            // Cover the header'
+    edit(lp, anchor, '''        bool independent_pm4 = false;
+        if (!owned_pm4) {
+            // Cover the header''')
+    anchor = '''            if (draw_pending_writes) OrderGuestRead(VAddr(dcb.data()), dcb.size_bytes());
+            while (!RetireSpiderFence()) {'''
+    edit(lp, anchor, '''            if (draw_pending_writes) OrderGuestRead(VAddr(dcb.data()), dcb.size_bytes());
+            if (spider_fence.tick && !spider_fence.label.interrupt && spider_fence.label.bytes) {
+                independent_pm4 = rasterizer->GetTextureCache().IndependentSpiderCommands(
+                    VAddr(dcb.data()), dcb.size_bytes(), spider_fence.label.address,
+                    spider_fence.label.bytes, spider_fence.tick);
+            }
+            while (!independent_pm4 && !RetireSpiderFence()) {''')
+    edit(lp, '        if (owned_pm4 && !CanDecodeBeforeSpiderFence(*header)) {',
+         '        if ((owned_pm4 || independent_pm4) && !CanDecodeBeforeSpiderFence(*header)) {')
+    anchor = '''            while (!RetireSpiderFence()) {
+                YIELD_GFX();
+                ProcessCommands();
+            }
+        }
+
+        switch (type)'''
+    edit(lp, anchor, '''            while (!RetireSpiderFence()) {
+                YIELD_GFX();
+                ProcessCommands();
+            }
+            // Publishing a label may release a guest producer. Re-fetch
+            // this consumer, including REWIND and indirect pointers.
+            if (independent_pm4) continue;
+        }
+
+        switch (type)''')

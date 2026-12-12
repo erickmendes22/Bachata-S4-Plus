@@ -185,3 +185,7 @@ bool Apply(int profile, std::span<std::uint8_t> image, Mapped mapped) {
     apply_retail_lifetime(root)
     from port_ordered_guest_reads import apply as apply_ordered_guest_reads
     apply_ordered_guest_reads(root)
+    from port_driveclub_write_data import apply as apply_driveclub_write_data
+    apply_driveclub_write_data(root)
+    from port_retail_asc import apply as apply_retail_asc
+    apply_retail_asc(root)
