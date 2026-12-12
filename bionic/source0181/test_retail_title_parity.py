@@ -20,11 +20,12 @@ def verify_draws(pipeline):
 #include <mutex>
 #include <vector>
 using u32 = unsigned;
+using u64 = unsigned long long;
 struct PipelineCache {
-    struct PreparedDraw { size_t offset; };
+    struct PreparedDraw { size_t offset; u64 checksum; };
     struct PreparationBatch;
     std::shared_ptr<const PreparedDraw> active_retail_draw;
-    void ActivateRetailDraw(const std::shared_ptr<PreparationBatch>&,size_t);
+    void ActivateRetailDraw(const std::shared_ptr<PreparationBatch>&,size_t,u64);
     void FinishRetailSubmission(const std::shared_ptr<PreparationBatch>&);
 };
 @BATCH@;
@@ -36,17 +37,19 @@ int main() {
     b->words.resize(1024);
     for(size_t i=0;i<256;++i) {
         const auto offset=((i*71)%256)*4;
-        b->ready.emplace(offset,std::make_shared<PipelineCache::PreparedDraw>(offset));
+        b->ready.emplace(offset,std::make_shared<PipelineCache::PreparedDraw>(offset,offset+1));
     }
     for(size_t i=0;i<800;i+=3) {
-        cache.ActivateRetailDraw(b,i);
+        cache.ActivateRetailDraw(b,i,i+1);
         assert(bool(cache.active_retail_draw)==(i%4==0));
         if(cache.active_retail_draw) assert(cache.active_retail_draw->offset==i);
         assert(b->consumed.load()==i+1 && b->ready.size()==255-i/4);
     }
+    cache.ActivateRetailDraw(b,800,801+1);
+    assert(!cache.active_retail_draw);
     cache.FinishRetailSubmission(b);
     assert(b->ready.empty() && b->consumed.load()==1024);
-    cache.ActivateRetailDraw({},0);
+    cache.ActivateRetailDraw({},0,0);
     assert(!cache.active_retail_draw);
 }
 """
@@ -70,6 +73,8 @@ def main():
     hull = (src / "shader_recompiler/ir/passes/hull_shader_transform.cpp").read_text()
     pipeline = (src / "video_core/renderer_vulkan/vk_pipeline_cache.cpp").read_text()
     verify_draws(pipeline)
+    from test_retail_pipeline import verify_pipeline
+    verify_pipeline(pipeline)
     assert "BachataCompat::IsRetailPort(" in function(pipeline, "bool RetailPrepTitle()")
     assert "ordered ? rasterizer->GetPipelineCache().RetailWorkers()" in (src / "video_core/amdgpu/liverpool.cpp").read_text()
     mutex = (src / "core/libraries/kernel/threads/mutex.cpp").read_text()

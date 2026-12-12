@@ -117,6 +117,8 @@ def main() -> None:
             apply_driveclub_avplayer(args.source.resolve())
             from port_elden_scatter import apply_destination_bound
             apply_destination_bound(args.source.resolve())
+            from port_retail_pipeline import apply as apply_retail_pipeline
+            apply_retail_pipeline(args.source.resolve())
             print("REAL_SHADPS4_0181_CMAKE_REGISTRY_RECONCILED",source_registry["changedGroups"])
     except Exception as e:
         import traceback

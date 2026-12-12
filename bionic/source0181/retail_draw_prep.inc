@@ -22,6 +22,7 @@ struct PipelineCache::RetailPreparation {
     std::unordered_map<VAddr, std::shared_ptr<const Known>> known;
     BachataPreparedSharps::Worker workers{4};
     BachataPreparedSharps::Worker scanner{1};
+    u64 draws{},hits{};
     u64 attempts{}, accepted{}, rejected{};
 };
 BachataPreparedSharps::Worker* PipelineCache::RetailWorkers() {
@@ -35,6 +36,9 @@ struct PipelineCache::PreparedDraw {
         u64 generation{};
     };
     std::array<Stage, MaxShaderStages> stages;
+    GraphicsPipelineKey key{};
+    u64 checksum{};
+    bool complete{};
 };
 struct PipelineCache::PreparationBatch {
     std::mutex mutex;
@@ -87,8 +91,7 @@ void PipelineCache::RememberRetailStage(const Shader::ShaderParams& params,
         const Shader::StageSpecialization& stored,vk::ShaderModule module,size_t perm) {
     if(!retail_preparation || !module || !info.sharp_tables.empty() ||
         (info.sw_stage!=SwStage::Vertex && info.sw_stage!=SwStage::Fragment) ||
-        info.srt_info.flattened_bufsize_dw>4096 ||
-        (stored.buffers.empty() && stored.images.empty() && stored.fmasks.empty() && stored.samplers.empty())) return;
+        info.srt_info.flattened_bufsize_dw>4096) return;
     auto& prep=*retail_preparation;
     std::scoped_lock lock{prep.mutex};
     const auto it=prep.known.find(params.Base());
@@ -119,11 +122,11 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
         try {
             auto state=baseline;
             size_t first=0,pos=0,draws=0;
-            u64 checksum=0;
+            u64 checksum=0, prefix=0;
             auto submit=[&](size_t end) {
                 if(!draws || end<=first || batch->consumed.load(std::memory_order_acquire)>=end) return;
                 auto begin_state=std::move(state);
-                prep->workers.TrySubmit([this,prep,batch,begin_state,first,end] {
+                prep->workers.TrySubmit([this,prep,batch,begin_state,first,end,prefix] {
                     try {
                         // Private to one checkpoint. Retain the immutable owner so
                         // replacing a permutation cannot alias a recycled address.
@@ -133,11 +136,11 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                         };
                         Scratch vs,ps;
                         auto& r=*begin_state;
-                        u64 unused=0;
+                        u64 replay=prefix;
                         for(size_t p=first;p<end;) {
                             if(batch->consumed.load(std::memory_order_acquire)>=end) break;
                             auto packet=AmdGpu::ReadPm4Packet(std::span<const u32>(batch->words).subspan(p,end-p));
-                            if(packet.empty() || !AmdGpu::ApplyGraphicsRegisterPacket<false>(r,packet,unused)) break;
+                            if(packet.empty() || !AmdGpu::ApplyGraphicsRegisterPacket<true>(r,packet,replay)) break;
                             const auto* h=reinterpret_cast<const AmdGpu::PM4Header*>(packet.data());
                             using Op=AmdGpu::PM4ItOpcode;
                             const bool direct=h->type==3 && (h->type3.opcode==Op::DrawIndex2 ||
@@ -145,6 +148,9 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                             if(direct && p>=batch->consumed.load(std::memory_order_acquire) &&
                                 r.stage_enable.raw==AmdGpu::ShaderStageEnable::VgtStages::Vs) {
                                 auto draw=std::make_shared<PreparedDraw>();
+                                draw->checksum=replay;
+                                Shader::Backend::Bindings bindings{};
+                                bool binding_match=true;
                                 for(auto hw:{HwStage::Fragment,HwStage::Vertex}) {
                                     const auto sw=hw==HwStage::Fragment?SwStage::Fragment:SwStage::Vertex;
                                     const auto* pgm=r.ProgramForStage(u32(hw));
@@ -183,9 +189,13 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                                     const Shader::StageSpecialization spec(info,k->live_runtime,
                                         profile,k->live_start,&k->spec.fetch_shader_data,vertex);
                                     if(!k->spec.Matches(spec,true) || gen!=mem->MappingGeneration()) continue;
+                                    binding_match &= k->live_start==bindings;
+                                    info.AddBindings(bindings);
+                                    if(safe.Failed()) continue;
                                     draw->stages[u32(sw)]={std::move(k),std::move(info.flattened_ud_buf),std::move(vertex),gen};
                                 }
                                 if(std::ranges::any_of(draw->stages,[](const auto& s){return bool(s.known);})) {
+                                    draw->complete=binding_match && BuildRetailKey(*draw,r);
                                     std::scoped_lock lk{batch->mutex};
                                     if(p>=batch->consumed.load(std::memory_order_acquire) && batch->ready.size()<256)
                                         batch->ready.emplace(p,std::move(draw));
@@ -204,20 +214,20 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
                 const auto* h=reinterpret_cast<const AmdGpu::PM4Header*>(packet.data());
                 using Op=AmdGpu::PM4ItOpcode;
                 if(h->type==3 && h->type3.opcode==Op::IndirectBuffer) break;
-                if(!AmdGpu::ApplyGraphicsRegisterPacket<false>(*scan,packet,checksum)) break;
+                if(!AmdGpu::ApplyGraphicsRegisterPacket<true>(*scan,packet,checksum)) break;
                 if(h->type==3 && (h->type3.opcode==Op::DrawIndex2 || h->type3.opcode==Op::DrawIndexOffset2 ||
                     h->type3.opcode==Op::DrawIndexAuto)) ++draws;
                 pos+=packet.size();
                 if(draws>=24) {submit(pos);
                     if(pos<batch->words.size()) state=std::make_shared<AmdGpu::Regs>(*scan);
-                    first=pos;draws=0;}
+                    first=pos;draws=0;prefix=checksum;}
             }
             submit(pos);
         } catch(...) {}
     })) return {};
     return batch;
 }
-void PipelineCache::ActivateRetailDraw(const std::shared_ptr<PreparationBatch>& batch,size_t offset) {
+void PipelineCache::ActivateRetailDraw(const std::shared_ptr<PreparationBatch>& batch,size_t offset,u64 checksum) {
     active_retail_draw.reset();
     if(!batch) return;
     batch->consumed.store(offset+1,std::memory_order_release);
@@ -227,7 +237,7 @@ void PipelineCache::ActivateRetailDraw(const std::shared_ptr<PreparationBatch>& 
     while(!batch->ready.empty()) {
         auto it=batch->ready.begin();
         if(it->first>offset) break;
-        if(it->first==offset) active_retail_draw=std::move(it->second);
+        if(it->first==offset && it->second->checksum==checksum) active_retail_draw=std::move(it->second);
         batch->ready.erase(it);
     }
 }
@@ -266,4 +276,76 @@ bool PipelineCache::TryRetailStage(const Shader::ShaderParams& params,const Shad
         "BACHATA_RETAIL_PREPARATION attempts={} accepted={} rejected={}",
         prep.attempts,prep.accepted,prep.rejected);
     return match;
+}
+
+// Same render target, blending, sample and runtime rules as the live path.
+// Workers own their register file and never touch live program or PSO maps.
+bool PipelineCache::BuildRetailKey(PreparedDraw& draw, const AmdGpu::Regs& regs) {
+    if(regs.stage_enable.raw!=AmdGpu::ShaderStageEnable::VgtStages::Vs ||
+       regs.num_interp>std::size(regs.ps_inputs)) return false;
+    const auto& vs=draw.stages[u32(SwStage::Vertex)];
+    const auto& fs=draw.stages[u32(SwStage::Fragment)];
+    if(!vs.known || !fs.known || !regs.stage_enable.IsStageEnabled(u32(HwStage::Fragment)) ||
+       !regs.stage_enable.IsStageEnabled(u32(HwStage::Vertex))) return false;
+    auto& key=draw.key;
+    return BuildGraphicsKey(key,regs,instance,[&] {
+        for(const auto* stage:{&fs,&vs}) {
+            const auto& k=*stage->known;
+            Shader::RuntimeInfo runtime{};
+            DescribeStage(k.info.hw_stage,k.info.sw_stage,runtime,regs,key,{});
+            if(runtime!=k.live_runtime) return false;
+            key.stage_hashes[u32(k.info.sw_stage)]=HashCombine(k.info.pgm_hash,k.permutation);
+        }
+        key.mrt_mask=fs.known->info.mrt_mask;
+        key.num_color_attachments=std::bit_width(key.mrt_mask);
+        if(key.num_color_attachments>AmdGpu::NUM_COLOR_BUFFERS) return false;
+        if(!instance.IsVertexInputDynamicState()) {
+            if(vs.vertices.size()>MaxVertexBufferCount) return false;
+            for(size_t i=0;i<vs.vertices.size();++i) {
+                const auto& b=vs.vertices[i];
+                if(!b) return false;
+                key.vertex_buffer_formats[i]=LiverpoolToVK::SurfaceFormat(b.GetDataFmt(),b.GetNumberFmt());
+            }
+        }
+        return true;
+    });
+}
+
+// Only the command processor can publish a cache hit. Re-read live FEX
+// resources under the current writer ticket, even on a matching PM4 checksum.
+const GraphicsPipeline* PipelineCache::TryRetailPipeline() {
+    const auto& draw=*active_retail_draw;
+    if(!draw.complete) return nullptr;
+    const auto& regs=liverpool->DrawRegs();
+    if(regs.stage_enable.raw!=AmdGpu::ShaderStageEnable::VgtStages::Vs) return nullptr;
+    const auto it=graphics_pipelines.find(draw.key);
+    if(it==graphics_pipelines.end() || !it->second) return nullptr;
+    const auto* pipeline=it->second.get();
+    const auto generation=Core::Memory::Instance()->MappingGeneration();
+    if(generation&1) return nullptr;
+    for(auto sw:{SwStage::Fragment,SwStage::Vertex}) {
+        const auto& stage=draw.stages[u32(sw)];
+        const auto& k=*stage.known;
+        if(stage.generation!=generation || !regs.stage_enable.IsStageEnabled(u32(k.info.hw_stage)))
+            return nullptr;
+        const auto* pgm=regs.ProgramForStage(u32(k.info.hw_stage));
+        if(!pgm || pgm->Address<VAddr>()!=k.info.pgm_base) return nullptr;
+        const auto params=AmdGpu::GetParams(*pgm);
+        if(params.hash!=k.info.pgm_hash || params.Base()!=k.info.pgm_base) return nullptr;
+        auto live=program_cache.find(params.hash);
+        if(live==program_cache.end() || !live.value()) return nullptr;
+        auto& program=*live.value();
+        if(k.permutation>=program.modules.size() || program.last_used!=k.permutation) return nullptr;
+        const auto& candidate=program.modules[k.permutation];
+        if(!candidate.effective_info || candidate.module!=k.module ||
+           pipeline->GetStages()[u32(sw)]!=candidate.effective_info.get()) return nullptr;
+        auto& info=*candidate.effective_info;
+        info.pgm_base=params.Base();
+        info.user_data=params.user_data;
+        info.RefreshFlatBuf();
+        if(srt_sync) srt_sync(info);
+        if(!TryRetailStage(params,info,k.live_runtime,k.live_start,candidate,k.permutation))
+            return nullptr;
+    }
+    return generation==Core::Memory::Instance()->MappingGeneration()?pipeline:nullptr;
 }

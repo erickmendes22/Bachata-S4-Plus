@@ -60,6 +60,10 @@ struct SignalDelegator {
 };
 struct Context {
     bool jit{};
+    uint64_t GetGuestBlockEntry(Core::InternalThreadState*) { assert(jit);return 0x800040000; }
+    uint64_t RestoreRIPFromHostPC(Core::InternalThreadState*,uint64_t pc) {
+        assert(jit && pc);return 0x800040007;
+    }
     bool IsAddressInCodeBuffer(Core::InternalThreadState*, uintptr_t) { return jit; }
 };
 namespace ArchHelpers::Arm64 {
@@ -142,6 +146,13 @@ int main() {
     errno = ERANGE;
     ReportGuestFaultEvidence(SIGSEGV, &si, &uc);
     assert(uc.uc_mcontext.regs[25] == before && errno == ERANGE);
+    ctx.jit = true;
+    delegator.config = {};
+    si.si_addr = nullptr;
+    opcode = 0xd9400087;
+    frame.State.rip=0x7c427ff00d;
+    ReportGuestFaultEvidence(SIGSEGV, &si, &uc);
+    assert(frame.State.rip==0x7c427ff00d && uc.uc_mcontext.regs[25]==before);
     assert(munmap(allocation, size + 8192) == 0);
     puts("FEX_DISPATCHER_GUARD_AND_FATAL_EVIDENCE_PASS");
 }
@@ -164,4 +175,6 @@ with tempfile.TemporaryDirectory() as folder:
     assert "recoveries=0x1" in result.stderr and "recoveries=0x2" in result.stderr
     assert "BACHATA_FEX_UNHANDLED_FAULT_EVIDENCE recoveries=0x3" in result.stderr
     assert "guard_match=0x1" in result.stderr and "saved_guest_rip=" in result.stderr
+    assert result.stderr.count("guest_block=") == 1
+    assert "guest_block=0x800040000 reconstructed_rip=0x800040007 saved_guest_rip=0x7c427ff00d" in result.stderr
     print(result.stdout, end="")

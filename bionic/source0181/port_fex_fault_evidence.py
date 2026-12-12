@@ -93,6 +93,16 @@ void WriteFexFaultEvidence(const char* event, int signal, siginfo_t* info,
     field(" callret_saved=", thread->CurrentFrame->State.callret_sp);
     // State.rip can be the last HLE syscall boundary, not the instruction
     // corresponding to the current JIT host PC. Preserve that distinction.
+    if (in_jit && !in_dispatcher && !guard_match) {
+      // FEX returns the saved RIP if this PC no longer belongs to the block.
+      // Keep both values so a syscall veneer cannot be mistaken for a fault site.
+      const auto block = ActiveFexExecution.Context->GetGuestBlockEntry(ActiveFexExecution.Thread);
+      if (block) {
+        field(" guest_block=", block);
+        field(" reconstructed_rip=", ActiveFexExecution.Context->RestoreRIPFromHostPC(
+            ActiveFexExecution.Thread, pc));
+      }
+    }
     field(" saved_guest_rip=", thread->CurrentFrame->State.rip);
     field(" saved_guest_rsp=", thread->CurrentFrame->State.gregs[FEXCore::X86State::REG_RSP]);
   }
