@@ -140,10 +140,11 @@ namespace AmdGpu {
 struct Buffer {u32 value{};};
 struct CbDbExtent {u32 value{};};constexpr u32 NUM_COLOR_BUFFERS=2;
 struct ComputeProgram {u32 value{};};
-struct Regs {static constexpr u32 NumRegs=64;std::array<u32,NumRegs> reg_array{};};
+struct Regs {u32 vgt_instance_step_rate_0{},vgt_instance_step_rate_1{};static constexpr u32 NumRegs=64;std::array<u32,NumRegs> reg_array{};};
 class Liverpool;
 }
 namespace Vulkan {
+struct RetailInputs {static void Attach(const auto&,auto&){assert(false);}};
 constexpr u32 MaxVertexBufferCount=32;
 struct DrawIndirectParams {u16 vertex_sgpr_offset{};u32 instance_sgpr_offset{};bool indirect{};};
 class Pipeline {
@@ -176,6 +177,8 @@ struct Scheduler {
 class Rasterizer {
 public:
     Rasterizer& GetPipelineCache(){return *this;}
+    std::shared_ptr<const RetailInputs> ValidatedInputs(const Pipeline*,
+        std::span<const AmdGpu::Buffer>,u32,u32)const{return {};}
     BachataPreparedSharps::Worker* RetailWorkers(){return nullptr;}
     AmdGpu::Liverpool* cp{};
     Scheduler scheduler;

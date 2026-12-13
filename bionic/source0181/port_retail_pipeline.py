@@ -59,8 +59,8 @@ static bool BuildGraphicsKey(GraphicsPipelineKey& key, const AmdGpu::Regs& regs,
         ++prep.draws;
         if (selected) ++prep.hits;
         if (prep.draws % 16384 == 0)
-            LOG_INFO(Render_Vulkan,"BACHATA_RETAIL_PIPELINES ready_draws={} complete_hits={} fallback={}",
-                     prep.draws,prep.hits,prep.draws-prep.hits);
+            LOG_INFO(Render_Vulkan,"BACHATA_RETAIL_PIPELINES ready_draws={} complete_hits={} fallback={} input_reuses={} merged_ranges={}",
+                     prep.draws,prep.hits,prep.draws-prep.hits,prep.input_reuses,prep.merged_ranges);
         if (selected) return selected;
     }
     const bool key_valid=RefreshGraphicsKey();""")

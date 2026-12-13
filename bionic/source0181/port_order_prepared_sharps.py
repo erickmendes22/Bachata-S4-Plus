@@ -16,6 +16,7 @@ HEADER=r'''#pragma once
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -49,7 +50,11 @@ struct Stage {
     Stage(Stage&&) noexcept {}
     Stage& operator=(const Stage&) { Reset();return *this; }
     Stage& operator=(Stage&&) noexcept { Reset();return *this; }
-    void Reset(){ready.store(false,std::memory_order_relaxed);}
+    std::shared_ptr<const Stage> inherited;
+    void Adopt(std::shared_ptr<const Stage> prior) {
+        if(prior && prior->ready.load(std::memory_order_acquire)) inherited=std::move(prior);
+    }
+    void Reset(){inherited.reset();ready.store(false,std::memory_order_relaxed);}
     template<class Info>
     void Prepare(const Info& info) {
         buffers.resize(info.buffers.size());
@@ -68,11 +73,13 @@ struct Stage {
     }
     template<class Info,class Res>
     Buffer GetBuffer(const Info& info,const Res& res) const {
+        if(inherited) return inherited->GetBuffer(info,res);
         if(!ready.load(std::memory_order_acquire))return res.GetSharp(info);
         return buffers[&res-info.buffers.data()];
     }
     template<class Info,class Res,class Mapped>
     Image GetImage(const Info& info,const Res& res,Mapped mapped) const {
+        if(inherited) return inherited->GetImage(info,res,mapped);
         if(res.array_size||!ready.load(std::memory_order_acquire))return res.GetSharp(info);
         auto image=images[&res-info.images.data()];
         if(image.Address()&&!mapped(image.Address()))return Image::Null(res.is_depth);
@@ -80,11 +87,13 @@ struct Stage {
     }
     template<class Info,class Res>
     Sampler GetSampler(const Info& info,const Res& res) const {
+        if(inherited) return inherited->GetSampler(info,res);
         if(!ready.load(std::memory_order_acquire))return res.GetSharp(info);
         return samplers[&res-info.samplers.data()];
     }
     template<class Info,class Res>
     std::optional<U64> Hash(const Info& info,const Res& res,const Image& image) const {
+        if(inherited) return inherited->Hash(info,res,image);
         if(!ready.load(std::memory_order_acquire)||res.array_size)return {};
         const auto* begin=info.images.data();
         // Never subtract pointers unless the referenced resource belongs to this snapshot.

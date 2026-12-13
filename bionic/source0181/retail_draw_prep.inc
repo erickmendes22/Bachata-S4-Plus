@@ -24,7 +24,7 @@ struct PipelineCache::RetailPreparation {
     size_t variant_count{};
     BachataPreparedSharps::Worker workers{4};
     BachataPreparedSharps::Worker scanner{1};
-    u64 draws{},hits{};
+    u64 draws{},hits{},input_reuses{},merged_ranges{};
     u64 attempts{}, accepted{}, rejected{};
 };
 BachataPreparedSharps::Worker* PipelineCache::RetailWorkers() {
@@ -41,6 +41,7 @@ struct PipelineCache::PreparedDraw {
     GraphicsPipelineKey key{};
     u64 checksum{};
     bool complete{};
+    std::shared_ptr<RetailInputs> inputs;
 };
 struct PipelineCache::PreparationBatch {
     std::mutex mutex;
@@ -222,7 +223,23 @@ void PipelineCache::ActivateRetailDraw(const std::shared_ptr<PreparationBatch>& 
         batch->ready.erase(it);
     }
 }
-void PipelineCache::ClearRetailDraw() {active_retail_draw.reset();}
+void PipelineCache::ClearRetailDraw() {
+    validated_pipeline=nullptr;
+    active_retail_draw.reset();
+}
+std::shared_ptr<const RetailInputs> PipelineCache::ValidatedInputs(
+        const Pipeline* pipeline,std::span<const AmdGpu::Buffer> data,u32 step0,u32 step1) const {
+    if(!pipeline || validated_pipeline!=pipeline || !active_retail_draw) return {};
+    const auto& inputs=active_retail_draw->inputs;
+    if(!inputs || !inputs->Matches(data,step0,step1)) return {};
+    const auto& known=active_retail_draw->stages[u32(SwStage::Vertex)].known;
+    const auto& fetch=validated_pipeline->GetFetchShader();
+    if(!known || (fetch.Empty() && !data.empty()) ||
+       fetch!=known->spec.fetch_shader_data) return {};
+    ++retail_preparation->input_reuses;
+    retail_preparation->merged_ranges+=inputs->ranges.size();
+    return inputs;
+}
 void PipelineCache::FinishRetailSubmission(const std::shared_ptr<PreparationBatch>& batch) {
     if(!batch) return;
     batch->consumed.store(batch->words.size(),std::memory_order_release);
@@ -332,14 +349,26 @@ bool PipelineCache::BuildRetailKey(PreparedDraw& draw, const AmdGpu::Regs& regs,
         key.mrt_mask=fs.known?fs.known->info.mrt_mask:0u;
         key.num_color_attachments=std::bit_width(key.mrt_mask);
         if(key.num_color_attachments>AmdGpu::NUM_COLOR_BUFFERS) return false;
+        auto inputs=std::make_shared<RetailInputs>();
+        if(!inputs->Build(vs.known->spec.fetch_shader_data,vs.vertices,
+                          regs.vgt_instance_step_rate_0,regs.vgt_instance_step_rate_1)) return false;
         if(!instance.IsVertexInputDynamicState()) {
-            if(vs.vertices.size()>MaxVertexBufferCount) return false;
             for(size_t i=0;i<vs.vertices.size();++i) {
                 const auto& b=vs.vertices[i];
                 if(!b) return false;
-                key.vertex_buffer_formats[i]=LiverpoolToVK::SurfaceFormat(b.GetDataFmt(),b.GetNumberFmt());
+                key.vertex_buffer_formats[i]=inputs->attributes[i].format;
             }
         }
+        // Use the already flattened worker snapshot. The CP validates the same
+        // bytes and the memory generation before handing them to the recorder.
+        auto decode=[](auto& info,auto& stage,auto& sharps) {
+            info.flattened_ud_buf.swap(stage.flat);
+            sharps.Prepare(info);
+            info.flattened_ud_buf.swap(stage.flat);
+        };
+        decode(*state.vs.info,draw.stages[u32(SwStage::Vertex)],inputs->vs);
+        if(fs.known) decode(*state.ps.info,draw.stages[u32(SwStage::Fragment)],inputs->ps);
+        draw.inputs=std::move(inputs);
         return true;
     });
 }

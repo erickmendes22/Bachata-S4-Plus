@@ -68,6 +68,26 @@ int main(){
     packet.Capture(std::span{&p,1},false);
     assert(packet.storage.get()==reusable);
     assert(packet.pointers[0]->flattened_ud_buf[0]==789);
+    // A validated PM4 result must outlive the scanner and be cleared on reuse.
+    auto prior=std::make_shared<decltype(source.order_sharps)>();
+    prior->Prepare(source);
+    packet.storage->values[0].order_sharps.Adopt(prior);
+    std::weak_ptr<const decltype(source.order_sharps)> weak=prior;
+    prior.reset();
+    assert(!weak.expired());
+    auto& value=packet.storage->values[0];
+    value.flattened_ud_buf[0]=900;
+    auto& result=value.order_sharps;
+    assert(result.GetBuffer(value,value.buffers[0]).Address()==789);
+    assert(result.GetSampler(value,value.samplers[0]).Address()==789);
+    auto img=result.GetImage(value,value.images[0],[](auto){return true;});
+    assert(img.Address()==789 && result.Hash(value,value.images[0],img).has_value());
+    assert(!result.GetImage(value,value.images[0],[](auto){return false;}).Address());
+    value.images[0].array_size=1;
+    assert(result.GetImage(value,value.images[0],[](auto){return true;}).Address()==900);
+    value.images[0].array_size=0;
+    packet.Capture(std::span{&p,1},false);
+    assert(weak.expired());
     auto second_lease=packet.storage;
     packet.Invalidate();
     assert(!packet.storage&&!packet.pointers[0]);

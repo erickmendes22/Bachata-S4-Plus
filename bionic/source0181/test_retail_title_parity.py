@@ -77,6 +77,8 @@ def main():
     verify_draws(pipeline)
     from test_retail_pipeline import verify_pipeline
     verify_pipeline(pipeline)
+    from test_retail_inputs import verify_inputs
+    verify_inputs(src)
     assert "BachataCompat::IsRetailPort(" in function(pipeline, "bool RetailPrepTitle()")
     assert "ordered ? rasterizer->GetPipelineCache().RetailWorkers()" in (src / "video_core/amdgpu/liverpool.cpp").read_text()
     mutex = (src / "core/libraries/kernel/threads/mutex.cpp").read_text()
