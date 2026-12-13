@@ -139,3 +139,33 @@ u32 EmulatorSettingsImpl::GetReadbacksMode() const {
     if (merge_guest_faults) retail_shadow.Release(device_addr,size);
 #endif
 '''+anchor)
+
+    kernel = src / 'core/libraries/sysmodule/sysmodule_internal.cpp'
+    loader = src / 'core/linker.cpp'
+    (kernel.parent / 'retail_boot.h').write_bytes(Path(__file__).with_name('retail_boot.h').read_bytes())
+    for path in (kernel,loader):
+        change(path,'#include "core/libraries/playgo/bachata_installed_package.h"',
+               '#include "core/libraries/sysmodule/retail_boot.h"')
+    change(loader, 'm_donor_mspace_active = BachataBoot::InstalledPackageTitle(',
+                   'm_donor_mspace_active = BachataBoot::LinkedBoot(')
+    change(kernel, '    if (BachataBoot::InstalledPackageTitle(serial)) {',
+           '''    BachataBoot::ApplicationModules applications;
+    if (BachataBoot::LinkedBoot(serial)) {''')
+    text = kernel.read_text()
+    a = text.index('        const auto libc = linker->PrepareBootModule(')
+    b = text.index('    }\n#endif',a)
+    text = text[:a]+'''        applications.Link(*linker,serial,fios,use_hle,preload,[&](s32 libc,s32 fios_handle) {
+            LOG_INFO(Lib_SysModule, "BACHATA_DONOR_LINKED_BOOT libc={} fios={} forced_hle={}",
+                     libc, fios_handle, use_hle);
+        });
+'''+text[b:]
+    a = text.index('    return ORBIS_OK;',text.index('s32 preloadModulesForLibkernel()'))
+    kernel.write_text(text[:a]+'''#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    if (applications.count) {
+        applications.Start(*Common::Singleton<Core::Linker>::Instance(),
+            [](const char* path,s32 handle,int result) {
+                LOG_INFO(Lib_SysModule, "BACHATA_APP_MODULE path={} handle={} result={}",path,handle,result);
+            });
+    }
+#endif
+'''+text[a:])

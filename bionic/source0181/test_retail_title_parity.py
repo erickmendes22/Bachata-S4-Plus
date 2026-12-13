@@ -75,6 +75,8 @@ def main():
     check_gaps(src)
     from test_retail_shadow import check_shadow
     check_shadow(src)
+    from test_linked_retail import check_linked
+    check_linked(src)
     discovery = (src / "shader_recompiler/ir/passes/resource_discover_pass.cpp").read_text()
     memory = (src / "core/memory.cpp").read_text()
     kernel = (src / "core/libraries/kernel/memory.cpp").read_text()
