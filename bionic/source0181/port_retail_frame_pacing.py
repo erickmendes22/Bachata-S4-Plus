@@ -15,16 +15,19 @@ def apply(root: Path) -> None:
             raise ValueError(f"Retail frame pacing anchor changed in {name}: {old[:90]!r}")
         path.write_text(code.replace(old, new))
 
-    window = "sdl_window.cpp"
-    edit(window, '#include "core/emulator_settings.h"',
-         '#include "core/emulator_settings.h"\n'
-         '#include "common/bachata_compat_profile.h"\n'
-         '#include "common/retail_frame_pacing.h"')
-    edit(window, "    SDL_SyncWindow(window);", """    SDL_SyncWindow(window);
-    const bool fast_vblank = BachataCompat::SpiderMan() || BachataCompat::EldenRing();
-    const auto* pacing_mode = fast_vblank
-        ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)) : nullptr;
-    Common::RetailFramePacing::Configure(fast_vblank, pacing_mode ? pacing_mode->refresh_rate : 0.0f);""")
+    # The Android service replaces sdl_window.cpp. Publish before the
+    # VideoOutDriver constructor starts its thread and snapshots the limit.
+    api = "core/libraries/videoout/video_out.cpp"
+    edit(api, '#include "common/order_frame_pacing.h"', """#include "common/order_frame_pacing.h"
+#include "common/bachata_title_ids.h"
+#include "common/retail_frame_pacing.h" """.rstrip())
+    edit(api, '    driver = std::make_unique<VideoOutDriver>(',
+         """#if defined(__ANDROID__) && defined(SHADPS4_ENABLE_FEX_GUEST_CPU)
+    const auto serial = Common::ElfInfo::Instance().GameSerial();
+    Common::RetailFramePacing::Configure(
+        BachataCompat::IsEldenRing(serial) || BachataCompat::IsSpiderMan(serial), 60.0f);
+#endif
+    driver = std::make_unique<VideoOutDriver>(""")
 
     decode = "core/libraries/videodec/videodec2.cpp"
     edit(decode, '#include "core/libraries/videodec/videodec2.h"',

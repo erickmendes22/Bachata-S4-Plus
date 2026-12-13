@@ -182,6 +182,17 @@ void OnFlip(unsigned count){
 }
 """
 MAIN=r"""
+#include "common/bachata_title_ids.h"
+namespace Common {
+struct ElfInfo {
+    std::string_view serial;
+    static ElfInfo& Instance(){static ElfInfo info;return info;}
+    std::string_view GameSerial(){return serial;}
+};
+}
+void RegisterBeforeDriver() {
+@INIT@
+}
 int main(int argc,char** argv){
     assert(argc==5);
     production=std::chrono::microseconds(std::stoll(argv[1]));
@@ -189,7 +200,9 @@ int main(int argc,char** argv){
     auto bytes=Common::OrderFramePacing::PatchedInstruction;
     if(profile==1)bytes[6]=2;
     Common::OrderFramePacing::Configure(profile==0?"CUSA00000":"CUSA00785",profile==3?"01.00":"01.02",bytes);
-    Common::RetailFramePacing::Configure(profile>=4, profile==5 ? 144.0f : 60.0f);
+    Common::ElfInfo::Instance().serial=profile==4?"CUSA18723":profile==6?"CUSA02299":"CUSA00785";
+    RegisterBeforeDriver();
+    if(profile==5) Common::RetailFramePacing::Configure(true,144.0f);
     Libraries::VideoOut::VideoOutDriver instance;active=&instance;Libraries::VideoOut::driver=&instance;
     Libraries::VideoOut::sceVideoOutSetFlipRate(1,requested_rate);
     for(unsigned i=0;i<(switch_mode==3?360u:1u);++i)
@@ -454,7 +467,9 @@ with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
     tmp=Path(temporary);(tmp/'common').mkdir()
     (tmp/'common/order_frame_pacing.h').write_text(header)
     (tmp/'common/retail_frame_pacing.h').write_text((root/'src/common/retail_frame_pacing.h').read_text())
-    for support in ('driveclub_intro_pacing.h', 'types.h'):
+    init=api.split('void RegisterLib(Core::Loader::SymbolsResolver* sym) {',1)[1].split('    driver = std::make_unique<VideoOutDriver>(',1)[0]
+    MAIN=MAIN.replace('@INIT@',init)
+    for support in ('driveclub_intro_pacing.h', 'types.h','bachata_title_ids.h'):
         (tmp/'common'/support).write_text((root/'src/common'/support).read_text())
     def build(name,code,android=True):
         cpp=tmp/(name+'.cpp');cpp.write_text(code);binary=tmp/name
@@ -484,7 +499,7 @@ with tempfile.TemporaryDirectory(prefix='order-frame-pacing-') as temporary:
             fps,*_=run(binary,us,mode=3)
             assert abs(fps-1e6/us)<.01,(us,fps)
             cases+=1
-        for profile, cap in [(4, 60), (5, 120)]:
+        for profile, cap in [(4, 60), (5, 120), (6, 60)]:
             fps,*_=run(binary,4000,profile=profile)
             assert abs(fps-cap)<.01,(profile,fps,cap)
             cases+=1
