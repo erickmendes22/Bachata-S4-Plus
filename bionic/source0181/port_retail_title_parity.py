@@ -41,10 +41,31 @@ constexpr bool IsDriveclub""")
             virtual_addr = android_flexible_base + (hint - ps4_flexible_base);
             LOG_INFO(Kernel_Vmm, "BACHATA_DRIVECLUB_FMEM_HINT {:#x} -> {:#x}", hint, virtual_addr);
         }
+        const VAddr requested = virtual_addr;
 #endif
         virtual_addr = SearchFree(virtual_addr, size, alignment);
+#ifdef ENABLE_BACHATA_RUNTIME
+        // Like the Android Port, retry failed non-fixed heap hints above
+        // the fixed PRT aliases. Use the VMAs already reserved by this core.
+        // Leave 0x4000000000 and 0x5000000000 for the other retail heaps.
+        if (virtual_addr == -1 && (type == VMAType::Direct || type == VMAType::Flexible) &&
+            BachataCompat::IsDriveclub(Common::ElfInfo::Instance().GameSerial())) {
+            virtual_addr = SearchFree(0x5100000000ULL, size, alignment);
+            if (virtual_addr == -1) {
+                virtual_addr = SearchFree(0x2000000000ULL, size, alignment);
+            }
+            if (virtual_addr != -1) {
+                LOG_INFO(Kernel_Vmm, "BACHATA_DRIVECLUB_HEAP_RELOCATE {:#x} -> {:#x} size={:#x}",
+                         requested, virtual_addr, size);
+            }
+        }
+#endif
         if (virtual_addr == -1) {
             // No suitable memory areas to map to""")
+    replace("core/libraries/kernel/memory.cpp",
+            '    LOG_INFO(Kernel_Vmm, "out_addr = {}", fmt::ptr(*addr));\n    return ret;',
+            '    LOG_INFO(Kernel_Vmm, "out_addr = {} ret={:#x}", '
+            'fmt::ptr(ret == 0 ? *addr : nullptr), static_cast<u32>(ret));\n    return ret;')
     replace(memory, 'if(serial=="CUSA08809"||serial=="CUSA08034") {\n'
                     '            std::shared_lock read_lock{mutex};',
             'if (BachataCompat::IsSotc(serial) || BachataCompat::IsDriveclub(serial)) {\n'
