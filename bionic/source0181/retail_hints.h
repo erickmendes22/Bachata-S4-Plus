@@ -3,6 +3,8 @@
 #ifdef __ANDROID__
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include "common/bachata_title_ids.h"
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -16,6 +18,18 @@
 // Daedalus frame policy adapted to FEX thread names. The session contains
 // emulation and recording workers, never a Vulkan wait or the UI thread.
 namespace RetailHints {
+// Thread names are assigned before param.sfo is open. Never query ElfInfo
+// from the naming hook. Publish only the policy, not a borrowed title ID.
+enum class Profile : uint8_t { Off, Spider, Elden };
+inline constinit std::atomic<Profile> profile{Profile::Off};
+inline void Select(std::string_view serial) {
+    profile.store(BachataCompat::IsSpiderMan(serial) ? Profile::Spider :
+                  BachataCompat::IsEldenRing(serial) ? Profile::Elden : Profile::Off,
+                  std::memory_order_release);
+}
+inline Profile Current() {
+    return profile.load(std::memory_order_acquire);
+}
 struct Worker {
     int32_t tid{};
     clockid_t clock{};
@@ -96,7 +110,10 @@ struct Registration {
     }
     ~Registration() { Clear(); }
 };
-inline void Name(std::string_view name,bool spider,bool elden) {
+inline void Name(std::string_view name) {
+    const auto selected=Current();
+    const bool spider=selected==Profile::Spider;
+    const bool elden=selected==Profile::Elden;
     static thread_local Registration reg;
     reg.Clear();
     if(!spider && !elden) return;

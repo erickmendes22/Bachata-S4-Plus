@@ -308,8 +308,20 @@ void Liverpool::ProcessCommands() {""")
     shutil.copyfile(Path(__file__).with_name("retail_hints.h"), src/"common/retail_hints.h")
     thread = src/"common/thread.cpp"
     change(thread, '#include "common/thread.h"', '#include "common/thread.h"\n#include "common/retail_hints.h"')
+    emulator = src/"emulator.cpp"
+    change(emulator, '#include "common/thread.h"', '#include "common/thread.h"\n#include "common/retail_hints.h"')
+    change(emulator, '    game_info.game_serial = id;', '''    game_info.game_serial = id;
+#ifdef __ANDROID__
+    RetailHints::Select(id);
+#endif''')
+    change(emulator, '    Common::SetCurrentThreadName("shadPS4:Main");', '''#ifdef __ANDROID__
+    RetailHints::Select({});
+#endif
+    Common::SetCurrentThreadName("shadPS4:Main");''')
+    change(thread, '!(BachataCompat::SpiderMan() || BachataCompat::EldenRing())',
+           'RetailHints::Current() == RetailHints::Profile::Off')
     change(thread, '    ApplyDaedalusRenderAffinity(name);', '''    ApplyDaedalusRenderAffinity(name);
-    RetailHints::Name(name,BachataCompat::SpiderMan(),BachataCompat::EldenRing());''')
+    RetailHints::Name(name);''')
     presenter=vk/"vk_presenter.cpp"
     change(presenter, '#include "video_core/retail_cost.h"', '''#include "video_core/retail_cost.h"
 #include "common/retail_hints.h"
@@ -317,7 +329,7 @@ void Liverpool::ProcessCommands() {""")
     change(presenter, '    if(presented && !is_reusing_frame && is_game_frame) {',
            '''    if(presented && !is_reusing_frame && is_game_frame) {
 #ifdef __ANDROID__
-        if (BachataCompat::SpiderMan() || BachataCompat::EldenRing()) RetailHints::State().Frame();
+        if (RetailHints::Current() != RetailHints::Profile::Off) RetailHints::State().Frame();
 #endif''')
     from port_retail_residency import apply as residency
     residency(src)

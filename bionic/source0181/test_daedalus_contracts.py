@@ -80,7 +80,12 @@ def main() -> None:
     ))
     apply = function(threads, "void ApplyDaedalusRenderAffinity(")
     assert "Libraries::Kernel::g_curthread" in apply
-    assert "BachataCompat::SpiderMan() || BachataCompat::EldenRing()" in apply
+    assert "RetailHints::Current() == RetailHints::Profile::Off" in apply
+    assert "BachataCompat::" not in threads and "GameSerial()" not in threads
+    assert "RetailHints::Name(name);" in threads
+    boot = (src/"emulator.cpp").read_text()
+    assert (boot.index("RetailHints::Select({});") < boot.index('SetCurrentThreadName("shadPS4:Main")')
+            < boot.index("game_info.game_serial = id;") < boot.index("RetailHints::Select(id);"))
     assert "ApplyDaedalusRenderAffinity(name);" in threads
 
     code = r'''
@@ -478,11 +483,23 @@ int main(){
  s.create=[](void* p,const int32_t* t,size_t n,int64_t target){assert(n==2&&t[0]!=t[1]&&target==16666667);return p;};
  s.close=[](void*){closed++;};
  s.report=[](void*,int64_t ns){assert(ns>0);reports++;return 0;};
- Name("Game:Main",false,false);
+ assert(Current()==Profile::Off);
+ Name("shadPS4:Main");
+ Name("shadPS4:GpuDraw");
+ assert(!s.workers[2].tid);
+ for(auto id:{"CUSA00093","CUSA00552","", "unknown"}) {
+    Select(id); Name("Game:Main");
+    assert(Current()==Profile::Off && !s.workers[0].tid);
+ }
+ Select("CUSA02299"); Name("Game:Main");
+ assert(Current()==Profile::Spider && s.workers[0].tid);
+ Select({}); Name("shadPS4:Main");
  assert(!s.workers[0].tid);
- Name("Game:Main",false,true);
+ Select("CUSA18723");
+ assert(Current()==Profile::Elden);
+ Name("Game:Main");
  std::atomic<int> stage{};
- std::thread t([&]{Name("GXRenderThread",false,true);stage=1;while(stage==1)std::this_thread::yield();});
+ std::thread t([&]{Name("GXRenderThread");stage=1;while(stage==1)std::this_thread::yield();});
  while(!stage)std::this_thread::yield();
  s.Frame(); assert(!reports);
  for(int i=0;i<100 && !reports;++i) s.Frame();
