@@ -28,6 +28,7 @@ def main():
     callback=callback[:callback.index("\n    });")+len("\n    });")]
     declaration="void PopPendingOperations(bool refresh=true);" if "(bool refresh)" in pop else "void PopPendingOperations();"
     cpp=r'''
+#include <atomic>
 #include <algorithm>
 #include <bit>
 #include <cassert>
@@ -53,6 +54,7 @@ struct Semaphore {
 struct Scheduler {
     struct PendingOp {Common::UniqueFunction<void> callback;u64 gpu_tick;};
     std::queue<PendingOp> pending_ops;std::recursive_mutex pending_ops_mutex;
+    std::atomic<bool> has_pending_ops{false};
     Semaphore work_semaphore;u64 tick=1;unsigned drains=0,finishes=0;
     u64 CurrentTick()const{return tick;}
     void DrainDrawPipe(){++drains;}

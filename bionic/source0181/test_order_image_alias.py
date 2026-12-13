@@ -482,6 +482,7 @@ struct Stream:Buffer{std::pair<u8*,u64>Map(u64,u64){return {bytes.data(),0};}voi
 struct Instance{u64 UniformMinAlignment(){return 16;}};
 struct Ranges{void Add(VAddr,u64){}};
 struct BufferCache {
+ BachataCompat::RetailMemory retail_memory{Common::ElfInfo::Instance().serial};
  static constexpr u64 STREAM_THRESHOLD=16_KB;static constexpr u64 block_shift=16;
  Texture texture_cache;Stream stream_buffer;Instance instance;Buffer arena;Pool staging_pool;Runtime runtime;
  Memory memory_value;Memory*memory=&memory_value;Tracker tracker_value;Tracker*memory_tracker=&tracker_value;
@@ -499,10 +500,10 @@ struct BufferCache {
 }
 int main(){
  using namespace VideoCore;
- for(auto serial:{"CUSA00785","CUSA08809","OTHER"}) {
+ for(auto serial:{"CUSA00785","CUSA08809","OTHER","CUSA18723","CUSA02299","CUSA00093","CUSA00552"}) {
   Common::ElfInfo::Instance().serial=serial;BufferCache cache;
   cache.ObtainBuffer(0x100000,64_KB,false,true);
-  const u64 expected=BachataCompat::Order1886()?1:2;
+  const u64 expected=(BachataCompat::Order1886() || BachataCompat::IsRetailPort(serial))?1:2;
   assert(cache.image_syncs==expected);
   cache.ObtainBuffer(0x100000,64_KB,true,true);assert(cache.image_syncs==expected&&cache.texture_cache.writes==1);
   cache.ObtainBuffer(0x100000,64_KB,false,false);assert(cache.image_syncs==expected);
@@ -618,7 +619,7 @@ def main() -> None:
         run("positive", program)
         run("desktop", program, android=False)
         cache = (src / "video_core/buffer_cache/buffer_cache.cpp").read_text()
-        texel = TEXEL_PROGRAM.replace("@POLICY@", block(
+        texel = '#include "video_core/buffer_cache/retail_memory.h"\n' + TEXEL_PROGRAM.replace("@POLICY@", block(
             (src / "common/bachata_compat_profile.h").read_text(), "inline bool Order1886()"))
         texel = texel.replace("@METHODS@", "\n".join(block(cache, sig) for sig in (
             "std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(",
@@ -671,7 +672,7 @@ def main() -> None:
         probe_race = program.replace(block(program, "void TextureCache::UnmapMemory("), old_probe, 1)
         probe_race = probe_race.replace(UNMAP_DISPATCH, "", 1)
         run("unmap_probe_race", probe_race, only="late_registration", negative=True)
-        old = "is_texel_buffer && !is_written && !BachataCompat::Order1886()"
+        old = "is_texel_buffer && !is_written && !retail_memory.single_refresh && !BachataCompat::Order1886()"
         assert old in texel
         run("duplicate_texel_sync", texel.replace(old, "is_texel_buffer && !is_written", 1), negative=True)
 

@@ -23,23 +23,62 @@ def apply(root: Path) -> None:
     edit(cp, """void Liverpool::BackoffCommandWait(std::stop_token stoken) {
     if (!SotcCommandWaitEnabled()) return;""", """void Liverpool::BackoffCommandWait(std::stop_token stoken) {
     const bool spider = BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial());
-    if (!SotcCommandWaitEnabled() && !spider) return;""")
-    edit(cp, """    if (cp_stalled / queues <= 32) {""", """    if (spider && cp_stalled / queues > 32) {
+    const bool elden = BachataCompat::IsEldenRing(Common::ElfInfo::Instance().GameSerial());
+    if (!SotcCommandWaitEnabled() && !spider && !elden) return;""")
+    edit(cp, """    if (cp_stalled / queues <= 32) {""", """    if (spider || elden) {
+        const u32 rounds = cp_stalled / queues;
+        if (rounds <= 32) return;
+        // Keep quick label handoffs runnable. The Spider-Man Port parks early
+        // when yielding costs a time slice or a known fence is outstanding.
+        if (rounds <= 256 && !(spider && (cp_contended || spider_fence.tick))) {
+            if (spider && rounds == 33) {
+                const auto start = std::chrono::steady_clock::now();
+                std::this_thread::yield();
+                if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(100))
+                    cp_contended = 128;
+            } else {
+                std::this_thread::yield();
+            }
+            return;
+        }
+        if (spider && cp_contended) --cp_contended;
         // CP owns the PM4 stream. New submissions wake it, and labels written
         // directly by guest x86 code are still rechecked on a bounded timeout.
         const auto submits = num_submits.load(std::memory_order_relaxed);
         std::unique_lock lk{submit_mutex};
+        if (spider) cp_parking.store(true, std::memory_order_seq_cst);
         submit_cv.wait_for(lk, std::chrono::microseconds(50), [&] {
+            if (spider && cp_fence_epoch.load(std::memory_order_seq_cst) != cp_observed) return true;
             return stoken.stop_requested() || num_commands.load(std::memory_order_relaxed) ||
                    num_submits.load(std::memory_order_relaxed) != submits;
         });
+        if (spider) cp_parking.store(false, std::memory_order_seq_cst);
         return;
     }
     if (cp_stalled / queues <= 32) {""")
     edit(cp, """    if (!SotcCommandWaitEnabled()) return;
     if (first_poll) {""", """    if (!SotcCommandWaitEnabled() &&
-        !BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial())) return;
+        !BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial()) &&
+        !BachataCompat::IsEldenRing(Common::ElfInfo::Instance().GameSerial())) return;
     if (first_poll) {""")
+
+    edit("video_core/amdgpu/liverpool.h", "    u32 cp_stalled{};", """    u32 cp_stalled{};
+    u32 cp_contended{}, cp_observed{};
+    std::atomic<u32> cp_fence_epoch{};
+    std::atomic<bool> cp_parking{};""")
+    edit(cp, "            cp_progress = false;\n            ProcessCommands();", """            if (BachataCompat::IsSpiderMan(Common::ElfInfo::Instance().GameSerial()))
+                cp_observed = cp_fence_epoch.load(std::memory_order_acquire);
+            cp_progress = false;
+            ProcessCommands();""")
+    edit(cp, "    ASSERT(memory->TryWriteBacking(address, &data, num_bytes));", """    ASSERT(memory->TryWriteBacking(address, &data, num_bytes));
+    if (BachataCompat::IsSpiderMan(serial)) {
+        // Observe before polling, then publish only after the label itself.
+        cp_fence_epoch.fetch_add(1, std::memory_order_seq_cst);
+        if (cp_parking.load(std::memory_order_seq_cst)) {
+            std::scoped_lock lk{submit_mutex};
+            submit_cv.notify_all();
+        }
+    }""")
 
     # The registered mapping/result pair is a routine operation during Spider-Man
     # streaming. Keep the diagnostic at Debug and all mapping failures visible.

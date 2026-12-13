@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <cassert>
+#include <chrono>
+#include <cstring>
+#include <cstdio>
+#include <random>
+#include <thread>
+#include <variant>
+#include <unordered_map>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "common/interval_set.h"
+#include "video_core/buffer_cache/retail_memory.h"
+#include "core/libraries/pad/drive_pad.h"
+#include "core/guest_cpu/guest_setcontext_code.h"
+namespace BachataCompat {
+bool drive=true;
+bool Driveclub() { return drive; }
+bool Order1886() { return false; }
+}
+struct HleCallAdapter {
+    u64 Operation() const { return 7001; }
+    std::string_view Name() const { return "OjWstbIRPUo#libkernel#1#libkernel#Function"; }
+};
+struct HleVeneerFailure { int error; };
+using HleVeneerResult = std::variant<u64,HleVeneerFailure>;
+struct HleVeneerAllocator {
+    struct Page { void* p; size_t size; };
+    struct Range { uintptr_t address; size_t size; bool x,w; };
+    std::vector<Page> allocations;
+    std::vector<Range> executable_ranges;
+    std::mutex allocator_mutex;
+    std::unordered_map<u64,u64> veneers;
+    HleVeneerResult Allocate(const HleCallAdapter&);
+};
+@ALLOCATE@
+static uintptr_t restore_addr;
+#define guest_cpu_host_function(fn) restore_addr
+#define guest_cpu_code(a,b) ((void)0)
+#define guest_cpu_code_changed(a,b) ((void)0)
+static u64 guest_cpu_call(uintptr_t fn, unsigned count, const uintptr_t* args) {
+    assert(count == 3);
+    return reinterpret_cast<u64(*)(u64,u64,u64)>(fn)(args[0],args[1],args[2]);
+}
+#include "drive_unwind/guest_setcontext_contract.h"
+static void Unwind() {
+    HleVeneerAllocator a;
+    restore_addr=std::get<u64>(a.Allocate({}));
+    assert(restore_addr==std::get<u64>(a.Allocate({})) && a.executable_ranges.size()==1);
+    assert(!memcmp((void*)restore_addr,guest_setcontext_code,GUEST_SETCONTEXT_FAILURE_OFFSET));
+    u64 target, op;
+    memcpy(&target,(void*)(restore_addr+GUEST_SETCONTEXT_FAILURE_OFFSET),8);
+    assert(target==restore_addr+sizeof(guest_setcontext_code));
+    memcpy(&op,(void*)(target+2),8);
+    assert(op==7001);
+    auto* m=(u8*)mmap(nullptr,16384,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_ANONYMOUS|MAP_PRIVATE,-1,0);
+    assert(m!=MAP_FAILED && test_guest_setcontext_contract(m,16384));
+    // Only replace the final FEX syscall with a native test return of the
+    // error reason. No guest syscall may run on the test host.
+    memcpy(m,(void*)restore_addr,sizeof(guest_setcontext_code));
+    const u8 return_reason[]{0x89,0xf0,0xc3};
+    memcpy(m+512,return_reason,sizeof(return_reason));
+    auto native_target=reinterpret_cast<uintptr_t>(m+512);
+    memcpy(m+GUEST_SETCONTEXT_FAILURE_OFFSET,&native_target,8);
+    auto invoke=reinterpret_cast<int(*)(u8*)>(m);
+    auto* context=m+0x400;
+    assert(invoke(nullptr)==1 && invoke(context+1)==1);
+    context_put64(context,0x108,0); assert(invoke(context)==2);
+    context_put64(context,0x108,0x480);
+    context_put64(context,0xe0,0); assert(invoke(context)==3);
+    context_put64(context,0xe0,1);
+    context_put64(context,0xf8,0); assert(invoke(context)==3);
+    context_put64(context,0xf8,16);
+    context_put64(context,0x118,0x40000); assert(invoke(context)==4);
+    context_put64(context,0x118,0x20001);
+    context_put64(context,0x110,0x12345); assert(invoke(context)==5);
+    BachataCompat::drive=false;
+    HleVeneerAllocator other;
+    const auto generic=std::get<u64>(other.Allocate({}));
+    assert(memcmp((void*)generic,guest_setcontext_code,8)!=0);
+    for(auto page:other.allocations) munmap(page.p,page.size);
+    puts("PASS: invalid contexts, reentry cache and unrelated-title isolation");
+    munmap(m,16384);
+    for(auto page:a.allocations) munmap(page.p,page.size);
+}
+
+static void Pads() {
+    BachataCompat::DrivePad pad;
+    assert(pad.Open(1,0,0,false)==int32_t(0x80920005u));
+    pad.Init();
+    assert(pad.Open(1,1,0,false)==pad.BadArg);
+    assert(pad.Open(1,0,0,false)==1);
+    assert(pad.Open(1,1,0,true)==2);
+    assert(pad.Open(1,0,0,true)==int32_t(0x80920004u));
+    for(int i=3;i<=16;i++) assert(pad.Open(i,0,0,false)==i);
+    assert(pad.Open(99,0,0,true)==int32_t(0x80920007u));
+    for(int i=2;i<=16;i++) assert(!pad.Close(i) && pad.Close(i)==pad.BadHandle);
+    std::vector<std::jthread> workers;
+    for(int i=0;i<8;i++) workers.emplace_back([&,i] {
+        for(int n=0;n<5000;n++) {
+            int h=pad.Open(i+1,1,0,true);
+            assert(h>1 && pad.Valid(h) && pad.Valid(1) && !pad.Close(h));
+        }
+    });
+}
+
+static void Sparse() {
+    BachataCompat::ResidentBlocks mask;
+    assert(!mask.Contains(0,1));
+    std::mt19937 random(42);
+    mask.Init(4096);
+    std::array<bool,4096> reference{};
+    for(unsigned i=0;i<100000;i++) {
+        u64 a=random()%4096,b=std::min<u64>(4096,a+1+random()%220);
+        if(i%3) {
+            mask.Set(a,b,i%2);
+            std::fill(reference.begin()+a,reference.begin()+b,bool(i%2));
+        } else assert(mask.Contains(a,b)==std::all_of(reference.begin()+a,reference.begin()+b,[](bool v){return v;}));
+    }
+    std::vector<Interval> input;
+    u64 a,b;
+    while(scanf("%lu %lu",&a,&b)==2) input.push_back({a,b});
+    if(input.empty()) for(u64 i=0;i<1024;i++) input.push_back({128*i,128*i+32});
+    mask.Init(1ull<<26);
+    IntervalList<> old;
+    for(auto r:input) {
+        assert(r.end>r.start && r.end<=(1ull<<26));
+        old.Add(r);
+        mask.Set(r.start,r.end,true);
+    }
+    std::vector<Interval> calls;
+    for(int i=0;i<524288;i++) {
+        auto r=input[random()%input.size()];
+        a=r.start+random()%(r.end-r.start);
+        calls.push_back({a,std::min<u64>(a+1+random()%6,r.end)});
+    }
+    auto bench=[&](bool fast){
+        auto start=std::chrono::steady_clock::now();
+        u64 gaps=0, searches=0;
+        for(auto r:calls) {
+            if(fast && mask.Contains(r.start,r.end)) continue;
+            ++searches;
+            old.ForEachGap(r.start,r.end,[&](u64 lo,u64 hi){gaps+=hi-lo;});
+        }
+        assert(!gaps && searches==(fast ? 0 : calls.size()));
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-start).count();
+    };
+    std::array<long,9> baseline{}, candidate{};
+    for(int i=0;i<9;i++){
+        if(i%2){ candidate[i]=bench(true); baseline[i]=bench(false); }
+        else { baseline[i]=bench(false); candidate[i]=bench(true); }
+    }
+    std::ranges::sort(baseline); std::ranges::sort(candidate);
+    printf("ranges=%zu calls=%zu median_us interval=%ld indexed=%ld\n",input.size(),calls.size(),baseline[4],candidate[4]);
+}
+int main(){
+    using BachataCompat::RetailMemory;
+    static_assert(RetailMemory("CUSA18723").write==4096 && RetailMemory("CUSA18723").read==524288);
+    static_assert(RetailMemory("CUSA00093").write==65536 && RetailMemory("CUSA00093").read==65536);
+    static_assert(RetailMemory("CUSA02299").write==524288 && RetailMemory("CUSA02299").single_refresh);
+    static_assert(!RetailMemory("CUSA00552").single_refresh && RetailMemory("CUSA00552").write==524288);
+    Unwind();
+    Pads();
+    Sparse();
+}

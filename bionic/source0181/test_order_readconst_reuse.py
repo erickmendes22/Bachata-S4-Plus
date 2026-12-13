@@ -76,6 +76,7 @@ PROGRAM = r'''
 #include <vector>
 #include <sys/mman.h>
 #include "common/bachata_title_ids.h"
+#include "video_core/buffer_cache/retail_memory.h"
 #include "common/types.h"
 #include "core/memory_map_generation.h"
 #if __has_include("video_core/buffer_cache/bachata_copy_pool.h")
@@ -344,6 +345,7 @@ public:
     struct Resident {void ForEachGap(u64,u64,auto&&)const{}} resident_ranges;
     @ORDER_MEMBERS@
     u32 block_shift=12;bool coherent_arena_upload=false;
+    BachataCompat::RetailMemory retail_memory{""};
     std::vector<u64>fresh_backings;
     BufferCache(const Vulkan::Instance&i,Vulkan::Scheduler&s,Vulkan::Runtime&r,Core::MemoryManager&m)
         :instance(i),scheduler(s),runtime(r),staging_pool(r.pool),memory(&m),
@@ -525,6 +527,34 @@ void ScopeAndLifetimeTest(){
     Common::ElfInfo::Instance().serial="CUSA00785";
     std::cout<<"ORDER_READCONST_LIFETIME persistent/flush/recycled-upload/small-immutable/other-titles=PASS\n";
 }
+void RetailReadbackTest(){
+    // Same 128 adjacent GPU-dirty pages, 1-byte CPU store, then consume the rest.
+    for(auto serial:{"CUSA00552","CUSA18723","CUSA02299","CUSA00093"}){
+        Common::ElfInfo::Instance().serial=serial;
+        Fixture f;
+        f.cache.retail_memory=BachataCompat::RetailMemory(serial);
+        const auto a=MemoryManager::Base+8_MB;
+        f.GuestWrite(a,512_KB,19);
+        const auto [buffer,offset]=f.cache.ObtainBuffer(a,512_KB,true);
+        f.s.commands.emplace_back([=]{std::fill_n(buffer->Handle()->storage.data()+offset,512_KB,71);});
+        f.cache.ReadMemory(a+7,1,true,false);
+        u64 pages=0;
+        for(u64 k=0;k<128;++k){
+            const auto v=f.m.Byte(a+4096*k);
+            assert(v==71 || v==19);
+            pages+=v==71;
+        }
+        const auto expected=std::string_view(serial)=="CUSA18723"?1u:
+            std::string_view(serial)=="CUSA00093"?16u:128u;
+        assert(pages==expected);
+        std::cout<<"RETAIL_READBACK serial="<<serial<<" pages="<<pages<<" bytes="<<pages*4096<<"\n";
+        f.GuestWrite(a+7,1,24);
+        f.cache.ReadMemory(a+4096,512_KB-4096,false,false);
+        assert(f.m.Byte(a+7)==24);
+        for(u64 k=0;k<128;++k) assert(f.m.Byte(a+4096*k)==71);
+    }
+    Common::ElfInfo::Instance().serial="CUSA00785";
+}
 void DeferredReadbackTest(){
     Fixture f;const auto a=MemoryManager::Base+8_MB;
     f.GuestWrite(a,64_KB,19);
@@ -608,6 +638,7 @@ int main(int argc,char**argv){
     if(only.empty()||only=="mapping")MappingAndWindowTest();
     if(only.empty()||only=="lifetime")ScopeAndLifetimeTest();
     if(only.empty()||only=="deferred")DeferredReadbackTest();
+    if(only.empty())RetailReadbackTest();
     if(only.empty())MetricsTest();
 }
 '''

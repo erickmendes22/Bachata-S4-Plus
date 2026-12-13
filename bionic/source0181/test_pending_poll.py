@@ -157,6 +157,7 @@ public:
     Instance instance;Semaphore work_semaphore{instance};
     struct PendingOp {Common::UniqueFunction<void> callback;u64 gpu_tick;};
     std::queue<PendingOp> pending_ops;std::recursive_mutex pending_ops_mutex;
+    std::atomic<bool> has_pending_ops{false};
     u32 pending_hot_polls=0;std::atomic<u64> recorded_submit_tick{0};
     std::unique_ptr<Recorder> recorder;
     struct Session {vk::CommandBuffer upload=0,primary=1;};std::vector<Session> sessions{{}};
@@ -304,6 +305,17 @@ void TestNestedFinishAndFifo(){
     assert((order==std::vector<unsigned>{1,2,3})&&s.pending_ops.empty());
     std::cout<<"PENDING_POLL_NESTED_FINISH_OOM_LIFETIME_FIFO_PASS\n";
 }
+void TestRetailVolume(u32 n){
+    Scheduler s,old;Rasterizer r{s};ControlRasterizer control{old};
+    for(u32 i=0;i<n;i++){HotCall(r,i);HotCall(control,i);}
+    assert(old.instance.device.queries==n && s.instance.device.queries==0);
+    unsigned calls=0; s.DeferOperation([&]{++calls;});PublishRecorded(s,1,0);
+    for(u32 i=0;i<n;i++) HotCall(r,i);
+    assert(calls==0 && s.instance.device.queries==n/32);
+    std::cout<<"RETAIL_QUERY_VOLUME serial="<<Common::ElfInfo::serial<<" baseline="<<n<<" empty=0 pending="<<s.instance.device.queries<<"\n";
+    s.instance.device.counter=1; s.PopPendingOperations();
+    assert(calls==1 && !s.has_pending_ops);
+}
 void TestTitleScope(){
     Scheduler s;Rasterizer r{s};
     Common::ElfInfo::serial="UNRELATED";
@@ -319,11 +331,13 @@ void TestTitleScope(){
 }
 }
 int main(){
-    for(auto serial:{"CUSA00785","CUSA08809","CUSA08034"}){
+    for(auto serial:{"CUSA00785","CUSA08809","CUSA08034","CUSA02299","CUSA18723","CUSA00093"}){
         Common::ElfInfo::serial=serial;
         Vulkan::TestEmptyAndUnsubmitted();Vulkan::TestRecorderLag();
         Vulkan::TestPollLimitAndKnownTick();Vulkan::TestForcedWaitSubmitAndRecovery();
         Vulkan::TestNestedFinishAndFifo();
+        if(Common::ElfInfo::serial=="CUSA02299") Vulkan::TestRetailVolume(524288);
+        if(Common::ElfInfo::serial=="CUSA18723") Vulkan::TestRetailVolume(1048576);
     }
     Vulkan::TestTitleScope();std::cout<<"BACHATA_PENDING_POLL_PASS\n";
 }
@@ -350,6 +364,7 @@ def main():
     # Regressions must fail executable contracts, not merely text checks.
     variants = [("actual", program, True)]
     mutations = {
+        "skip_published_work": hot.replace("!has_pending_ops.load(std::memory_order_acquire)", "true"),
         "old_per_draw_poll": hot[:hot.index("{") + 1] + "\n    PopPendingOperations();\n}",
         "query_unsubmitted": hot.replace("front_tick >= CurrentTick() ||", "false ||").replace(
             "(recorder && front_tick > RecordedSubmitTick())", "false"),
@@ -363,6 +378,8 @@ def main():
         variants.append((name, program.replace(hot, changed, 1), False))
     old_invocation = """        auto operation = std::move(pending_ops.front());
         pending_ops.pop();
+        // The callback can recursively submit or retire work. Publish before invoking it.
+        if (pending_ops.empty()) has_pending_ops.store(false, std::memory_order_release);
         operation.callback();"""
     assert forced.count(old_invocation) == 1
     changed = forced.replace(old_invocation, """        pending_ops.front().callback();

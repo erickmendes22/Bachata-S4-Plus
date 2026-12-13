@@ -125,6 +125,8 @@ def main() -> None:
             apply_shared_runtime(args.source.resolve())
             from port_retail_inputs import apply as apply_retail_inputs
             apply_retail_inputs(args.source.resolve())
+            from port_retail_specific import apply as apply_specific
+            apply_specific(args.source.resolve())
             print("REAL_SHADPS4_0181_CMAKE_REGISTRY_RECONCILED",source_registry["changedGroups"])
     except Exception as e:
         import traceback

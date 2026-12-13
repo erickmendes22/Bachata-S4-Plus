@@ -28,6 +28,9 @@ def callback(event):
 
 source = r"""
 #include <bit>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -65,6 +68,10 @@ struct Renderer {
 };
 struct Liverpool {
     Renderer* rasterizer;
+    std::atomic<u32> cp_fence_epoch{};
+    std::atomic<bool> cp_parking{};
+    std::mutex submit_mutex{};
+    std::condition_variable submit_cv{};
     void WriteFenceValue(void*, u64, u32);
     void Eop(void* address, u64 value, u32 size) { auto cb = @EOP@; cb(address,value,size); }
     void Eos(void* address, u64 value, u32 size) { auto cb = @EOS@; cb(address,value,size); }
@@ -90,6 +97,7 @@ int main() {
         cp.rasterizer = nullptr;
         cp.Eop(&label, 77, 8);
         assert(label == 77 && epoch == (sotc ? 5u : 3u));
+        assert(cp.cp_fence_epoch == (std::string_view(serial)=="CUSA02299" ? 3u : 0u));
     }
 }
 """
