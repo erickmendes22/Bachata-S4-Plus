@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "common/bachata_title_ids.h"
+#include <cassert>
+#include <cstdint>
+#include <span>
+using u32=std::uint32_t;
+using VAddr=std::uintptr_t;
+namespace BachataCompat {
+std::string_view title;
+bool EldenRing(){return IsEldenRing(title);}
+bool SpiderMan(){return IsSpiderMan(title);}
+}
+enum class PM4ItOpcode { AcquireMem,PfpSyncMe,IncrementDeCounter,IndirectBuffer,
+                         WaitOnCeCounter,WaitRegMem };
+struct PM4CmdWaitRegMem {
+    enum class MemSpace { Register, Memory };
+    struct { MemSpace value; MemSpace Value()const{return value;} } mem_space;
+    u32* data;
+    template<class T>T Address() const{return reinterpret_cast<T>(data);}
+    bool Test(u32 reg) const {return mem_space.value==MemSpace::Memory ? *data==42 : reg==42;}
+};
+int main(){
+    using enum PM4ItOpcode;
+    for(auto title:{"CUSA18723","CUSA02299","CUSA00093","CUSA00552","CUSA08809"}) {
+        BachataCompat::title=title;
+        @PROFILE@
+        const bool enabled=title==std::string_view("CUSA18723")||title==std::string_view("CUSA02299");
+        assert(pipelined_control==enabled);
+        for(auto opcode:{AcquireMem,PfpSyncMe,IncrementDeCounter,IndirectBuffer,WaitOnCeCounter,WaitRegMem})
+        for(unsigned mode=0;mode<32;mode++){
+            u32 value=mode&1 ? 42:0;
+            struct {u32 reg_array;} regs{value};
+            const bool memory=mode&2,has_ce_commands=mode&4;
+            struct {unsigned ce_count,de_count;} cblock{unsigned(mode&8),4};
+            PM4CmdWaitRegMem cmd{{memory?PM4CmdWaitRegMem::MemSpace::Memory:
+                                       PM4CmdWaitRegMem::MemSpace::Register},&value};
+            const auto* header=&cmd;
+            auto packet=std::span{header,1};
+            auto dcb=packet;
+            int drains=0,reads=0;
+            auto DrainDrawQueue=[&]{++drains;};
+            auto OrderGuestRead=[&](VAddr addr,u32 size){
+                assert(addr==VAddr(&value) && size==4);
+                ++reads;
+                // Simulate a preceding overlapping write changing the predicate.
+                if(mode&16)value=value==42?0:42;
+            };
+            do {
+                @CONTROL@
+            } while(false);
+            bool consume=false,drain=!enabled;
+            if(enabled && opcode==WaitRegMem){
+                consume=bool(mode&1) != (memory && bool(mode&16));
+                drain=!consume;
+            }
+            if(enabled && opcode==WaitOnCeCounter)
+                drain=!(mode&8) && (has_ce_commands || !BachataCompat::EldenRing());
+            assert(reads==int(enabled && opcode==WaitRegMem && memory));
+            assert(dcb.empty()==consume && drains==int(drain));
+        }
+    }
+}

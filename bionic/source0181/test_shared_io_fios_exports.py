@@ -32,6 +32,7 @@ PREAMBLE = r'''
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include "core/libraries/sysmodule/drive_linked_modules.h"
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -199,6 +200,7 @@ struct Module {
 };
 class Linker {
 public:
+    BachataBoot::DriveModules drive_modules;
     std::mutex mutex;
     std::vector<std::unique_ptr<Module>> m_modules;
     std::vector<u32> m_prepared_boot_modules;
@@ -555,7 +557,7 @@ def main():
             build = subprocess.run([compiler, "-std=c++23", "-O1", "-g", "-pthread", "-Wall", "-Wextra",
                                     "-Werror", "-Wunused-const-variable", "-Wno-implicit-fallthrough",
                                     "-fsanitize=undefined", "-fno-sanitize-recover=all",
-                                    "-DFIOS_TEST_FEX=" + str(fex), str(path), "-o", str(exe)],
+                                    "-isystem", str(args.source / "src"), "-DFIOS_TEST_FEX=" + str(fex), str(path), "-o", str(exe)],
                                    text=True, capture_output=True)
             assert build.returncode == 0, name + " must compile before runtime validation:\n" + build.stderr
             result = subprocess.run([str(exe), str(state)], text=True, capture_output=True, timeout=15)

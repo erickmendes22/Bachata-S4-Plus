@@ -172,3 +172,72 @@ u32 EmulatorSettingsImpl::GetReadbacksMode() const {
 
     import port_retail_tracker
     port_retail_tracker.apply(src)
+
+    drive = 'drive_linked_modules.h'
+    (kernel.parent / drive).write_bytes(Path(__file__).with_name(drive).read_bytes())
+    link_h = src / 'core/linker.h'
+    change(link_h, '#include "core/module.h"',
+           '#include "core/module.h"\n#include "core/libraries/sysmodule/drive_linked_modules.h"')
+    change(link_h, '    explicit Linker();',
+           '    BachataBoot::DriveModules drive_modules;\n    explicit Linker();')
+    anchor='    s32 ret = module->Start(args, argp, param);'
+    change(src / 'core/linker.cpp',anchor,anchor+'\n    if (prepared) drive_modules.CompleteBoot(handle,ret);')
+    process = src / 'core/libraries/kernel/process.cpp'
+    change(process, '#include "core/linker.h"',
+           '#include "core/linker.h"\n#include "common/bachata_compat_profile.h"')
+    start='s32 PS4_SYSV_ABI sceKernelLoadStartModule('
+    change(process,start,'''static s32 PS4_SYSV_ABI DriveStopModule(s32 handle,u64 args,const void* argp,
+                                       u32 flags,const void* options,s32*) {
+    return Common::Singleton<Core::Linker>::Instance()->drive_modules.Stop(handle,args,argp,flags,options);
+}
+
+'''+start)
+    anchor='    LOG_INFO(Lib_Kernel, "called filename = {}, args = {}", moduleFileName, args);'
+    change(process, anchor, '''    if (BachataCompat::Driveclub() && Common::Singleton<Core::Linker>::Instance()->drive_modules.Active()) {
+        auto* owner=Common::Singleton<Core::Linker>::Instance();
+        return owner->drive_modules.Load(moduleFileName,args,argp,flags,pOpt,pRes,
+            [owner](std::string_view path,u64 bytes,const void* data,int* result) {
+                return owner->LoadAndStartModule(std::filesystem::path(path),bytes,data,result);
+            });
+    }
+'''+anchor)
+    anchor='    LIB_FUNCTION("wzvqT4UqKX8", "libkernel", 1, "libkernel", sceKernelLoadStartModule);'
+    change(process,anchor,anchor+'''
+    if (BachataCompat::Driveclub()) {
+        LIB_FUNCTION("QKd0qM58Qes", "libkernel", 1, "libkernel", DriveStopModule);
+    }''')
+
+    # Match the two Ports' graphics decode policy. An IB enters the same guarded
+    # decode loop (including OrderGuestRead); it is not a recorder hand-off.
+    cp = src / 'video_core/amdgpu/liverpool.cpp'
+    anchor='    const bool port_registers = BachataCompat::IsRetailPort(Common::ElfInfo::Instance().GameSerial());'
+    change(cp,anchor,anchor+'''
+    const bool pipelined_control = BachataCompat::EldenRing() || BachataCompat::SpiderMan();''')
+    anchor='''            switch(opcode) {
+            case PM4ItOpcode::Nop:'''
+    change(cp,anchor,'''            switch(opcode) {
+            case PM4ItOpcode::AcquireMem:
+            case PM4ItOpcode::PfpSyncMe:
+            case PM4ItOpcode::IncrementDeCounter:
+            case PM4ItOpcode::IndirectBuffer:
+                if (!pipelined_control) DrainDrawQueue();
+                break;
+            case PM4ItOpcode::WaitOnCeCounter:
+                if (!pipelined_control || (cblock.ce_count <= cblock.de_count &&
+                    (has_ce_commands || !BachataCompat::EldenRing()))) DrainDrawQueue();
+                break;
+            case PM4ItOpcode::WaitRegMem:
+                if (pipelined_control && packet.size_bytes() == sizeof(PM4CmdWaitRegMem)) {
+                    const auto* wait = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+                    if (wait->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory)
+                        OrderGuestRead(wait->Address<VAddr>(),sizeof(u32));
+                    // Consume a satisfied predicate once. Retesting after a producer
+                    // resets the label would wait on the next generation.
+                    if (wait->Test(regs.reg_array)) {
+                        dcb = dcb.subspan(packet.size());
+                        continue;
+                    }
+                }
+                DrainDrawQueue();
+                break;
+            case PM4ItOpcode::Nop:''')

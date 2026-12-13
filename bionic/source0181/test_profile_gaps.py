@@ -31,6 +31,14 @@ def check_gaps(src, port=None, old=None, exposure_log=None):
             print(name, len(trace), 'frames, syncs', sum(int(s.split()[-1]) for s in trace))
             return trace
 
+        cp=(src/'video_core/amdgpu/liverpool.cpp').read_text()
+        a=cp.index('const bool pipelined_control =')
+        b=cp.index('switch(opcode) {',a)
+        c=cp.index('case PM4ItOpcode::Nop:',b)
+        run('control_packets',(HERE/'control_packets.cpp.in').read_text()
+            .replace('@PROFILE@',cp[a:cp.index(';',a)+1])
+            .replace('@CONTROL@',cp[b:c]+'}'))
+
         def make(lib):
             return (common.replace('@ACCESS@', method(lib,'bool GuestAccess(') + '\n' +
                                    method(lib, 'bool GuestString('))

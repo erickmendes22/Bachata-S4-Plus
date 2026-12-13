@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import tempfile
 
@@ -89,11 +90,24 @@ public:
     for placement in ('shared','spread','paired'):
         for workers in ('1','3','5'):
             options=['--pipeline-benchmark','60',str(faults),str(protect),str(upload),workers,placement,'4']
-            a,b=[json.loads(subprocess.check_output([str(tmp/name)]+options,timeout=60).splitlines()[-1])
-                 for name in ('port','candidate')]
-            for field in fields:
-                assert a[field]==b[field],(field,a[field],b[field])
-            print(placement,workers,{k:a[k] for k in fields})
+            samples={'port':[], 'candidate':[]}
+            reference=None
+            for i in range(args.repeats):
+                # Alternate order to avoid consistently warming the host for one side.
+                for name in (tuple(samples) if i%2==0 else reversed(samples)):
+                    output=subprocess.check_output([str(tmp/name)]+options,timeout=60)
+                    run=json.loads(output.splitlines()[-1])
+                    if reference is None:
+                        reference={k:run[k] for k in fields}
+                    for field,value in reference.items():
+                        if value!=run[field]:
+                            raise AssertionError((name,placement,workers,i,field,value,run[field]))
+                    samples[name].append(run)
+            medians={name:{k:round(statistics.median(x[k] for x in runs)/60,5)
+                           for k in ('elapsed_ms','process_cpu_ms')}
+                     for name,runs in samples.items()}
+            print(json.dumps(dict(placement=placement,workers=int(workers),counts=reference,
+                                  repeats=args.repeats,median_per_synthetic_frame=medians)))
 
 
 if __name__=='__main__':
@@ -102,5 +116,9 @@ if __name__=='__main__':
         p.add_argument(flag,type=Path,required=True)
     p.add_argument('--draws',type=int,required=True)
     p.add_argument('--include',type=Path,action='append',default=[])
+    p.add_argument('--repeats',type=int,default=1)
+    args=p.parse_args()
+    if args.repeats<1:
+        p.error('--repeats must be positive')
     with tempfile.TemporaryDirectory() as temp:
-        compare(p.parse_args(),Path(temp))
+        compare(args,Path(temp))

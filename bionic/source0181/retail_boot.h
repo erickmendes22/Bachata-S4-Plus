@@ -23,15 +23,23 @@ struct ApplicationModules {
         const auto io = use_hle ? -1 : linker.PrepareBootModule(fios);
         if (libc >= 0) {
             auto prepare = [&](const char* file) {
-                if (linker.PrepareBootModule(file) >= 0) pending[count++] = file;
+                const auto handle=linker.PrepareBootModule(file);
+                if (handle>=0) {
+                    pending[count++]=file;
+                    if (BachataCompat::IsDriveclub(serial)) linker.drive_modules.Pin(file,handle);
+                }
             };
             if (BachataCompat::IsDriveclub(serial)) {
-                // oskGNMm is intentionally initialized on demand by the game.
+                linker.drive_modules.Pin("/app0/sce_module/libc.prx",libc);
+                linker.drive_modules.Pin("/app0/sce_module/libSceFios2.prx",io);
                 prepare("/app0/libtbb.prx");
                 prepare("/app0/libfmod.prx");
                 prepare("/app0/libfmodstudio.prx");
                 prepare("/app0/iksemelGNMm.prx");
                 prepare("/app0/logiWheel.prx");
+                // Resolve its imports now, run module_start with the game's arguments.
+                constexpr auto keyboard="/app0/oskGNMm.prx";
+                linker.drive_modules.Pin(keyboard,linker.PrepareBootModule(keyboard),true);
             } else if (BachataCompat::IsEldenRing(serial)) {
                 prepare("/app0/sce_module/libSceNpCppWebApi.prx");
             }

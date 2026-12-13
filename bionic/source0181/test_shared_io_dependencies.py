@@ -444,7 +444,7 @@ def main():
             path.write_text(code)
             build = subprocess.run([compiler, "-std=c++23", "-O1", "-g", "-pthread", "-Wall", "-Wextra", "-Werror",
                                     "-Wunused-const-variable", "-Wno-implicit-fallthrough", "-Wno-unused-parameter",
-                                    "-fsanitize=undefined", "-fno-sanitize-recover=all", "-DFIOS_TEST_FEX=" + str(fex),
+                                    "-fsanitize=undefined", "-fno-sanitize-recover=all", "-isystem", str(args.source / "src"), "-DFIOS_TEST_FEX=" + str(fex),
                                     str(path), "-o", str(binary)], text=True, capture_output=True)
             assert build.returncode == 0, name + " must compile before runtime validation:\n" + build.stderr
             result = subprocess.run([str(binary)], text=True, capture_output=True, timeout=12)
