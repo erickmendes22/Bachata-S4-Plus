@@ -64,3 +64,78 @@ u32 EmulatorSettingsImpl::GetReadbacksMode() const {
         start = 'case PM4CmdNop::PayloadType::' + name + ': {\n'
         change(cp, start + '                    DrainDrawQueue();',
                start + '                    if (!port_registers || guest_markers_enabled) DrainDrawQueue();')
+
+    # FEX CPU faults are serialized via Liverpool. Never capture writes from
+    # the command processor, DMA, explicit invalidations, teardown or unmaps.
+    folder = src / 'video_core/buffer_cache'
+    h, c = folder / 'buffer_cache.h', folder / 'buffer_cache.cpp'
+    (folder / 'retail_shadow.h').write_bytes(Path(__file__).with_name('retail_shadow.h').read_bytes())
+    change(h, '#include "video_core/buffer_cache/retail_memory.h"',
+           '#include "video_core/buffer_cache/retail_memory.h"\n#include "video_core/buffer_cache/retail_shadow.h"')
+    change(h, '    SynchronizedRanges gpu_modified_ranges;', '''    SynchronizedRanges gpu_modified_ranges;
+    BachataCompat::RetailShadow retail_shadow;
+    bool merge_guest_faults{};''')
+    change(h, '    void InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks = false);',
+           '''    void InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks = false);
+    void GuestStore(VAddr address, u64 size);''')
+    change(c, '      memory_semaphore{instance} {', '''      memory_semaphore{instance} {
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    merge_guest_faults = (BachataCompat::SpiderMan() || BachataCompat::EldenRing()) &&
+                         EmulatorSettings.GetReadbacksMode()==GpuReadbacksMode::Relaxed;
+#endif''')
+    anchor = 'void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks) {'
+    change(c, anchor, '''void BufferCache::GuestStore(VAddr address, u64 size) {
+    if (!merge_guest_faults) return InvalidateMemory(address,size,false);
+    memory_tracker->InvalidateRegion(address,size,[this,address,size] {
+        liverpool->SendCommand<true>([this,address,size] {
+            if (retail_shadow.Capture(*memory,gpu_modified_ranges,address,size))
+                memory_tracker->MarkRegionAsCpuModified(address,size);
+            else
+                ReadMemory(address,size,true,true);
+        });
+    });
+}
+
+''' + anchor)
+    raster = src / 'video_core/renderer_vulkan/vk_rasterizer.cpp'
+    change(raster,'    buffer_cache.InvalidateMemory(addr, size, assume_locks);',
+           '''    if (guest_fault && !assume_locks) buffer_cache.GuestStore(addr,size);
+    else buffer_cache.InvalidateMemory(addr, size, assume_locks);''')
+    anchor = '    cpu_upload_bytes.fetch_add(total_size_bytes, std::memory_order_relaxed);'
+    change(c,anchor,'''#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    // Only compare after all upload pages have their write watchers installed.
+    if (merge_guest_faults && !copies.empty() && !retail_shadow.Empty()) {
+        const auto ranges=std::move(copies);
+        copies.clear();
+        total_size_bytes=0;
+        for (const auto& range:ranges) {
+            retail_shadow.Upload(*memory,gpu_modified_ranges,range.dstOffset,range.size,
+                [&](VAddr address,u64 bytes) {
+                    copies.emplace_back(total_size_bytes,address,bytes);
+                    total_size_bytes+=bytes;
+                });
+        }
+    }
+#endif
+'''+anchor)
+    for start, data in [('reinterpret_cast<VAddr>(dst_addr)', 'download.mapped + (copy.dstOffset-download.offset)'),
+                        ('batch.arena->cpu_addr+copy.srcOffset', 'download.mapped+copy.dstOffset-download.offset')]:
+        anchor = 'memory->WriteSparseBacking(' + start + ',\n' + (' '*12 if start.startswith('reinterpret') else ' '*16) + data + ',copy.size);'
+        change(c,anchor,'''{
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+            if (merge_guest_faults) retail_shadow.Publish(*memory,'''+start+','+data+''',copy.size);
+            else
+#endif
+            '''+anchor+'''
+        }''')
+    for start,length in [('device_addr','size'),('page','4096')]:
+        anchor='        memory_tracker->UnmarkRegionAsGpuModified('+start+','+length+',false);'
+        change(c,anchor,'''#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+        if (merge_guest_faults) retail_shadow.Release('''+start+','+length+''');
+#endif
+'''+anchor)
+    anchor='    memory_tracker->UnmarkRegionAsGpuModified(device_addr, size, false);'
+    change(c,anchor,'''#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    if (merge_guest_faults) retail_shadow.Release(device_addr,size);
+#endif
+'''+anchor)

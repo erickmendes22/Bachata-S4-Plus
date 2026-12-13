@@ -1,0 +1,99 @@
+#include "video_core/buffer_cache/retail_shadow.h"
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <numeric>
+using u8=std::uint8_t;
+using u32=std::uint32_t;
+using u64=std::uint64_t;
+using Page=std::array<u8,4096>;
+namespace Common {u64 AlignUp(u64 x,u64 a){return (x+a-1)&~(a-1);}}
+@PORT@
+struct Memory {
+    alignas(4096) Page guest{};
+    u64 generation=2,physical=1;
+    u64 MappingGeneration(){return generation;}
+    bool OrderedPhysicalSpan(u64,u64,u64& p){p=physical;return true;}
+    void CopySparseMemory(u64 a,u8* dst,u64 n){assert(a+n<=4096);memcpy(dst,guest.data()+a,n);}
+    void WriteSparseBacking(u64 a,const u8* src,u64 n){assert(a+n<=4096);memcpy(guest.data()+a,src,n);}
+};
+struct Dirty {
+    unsigned size;
+    Page owned{};
+    void ForEachInRange(u64,u64,auto fn){fn(0,size);}
+    void Subtract(u64 a,u64 n){assert(a+n<=4096);memset(owned.data()+a,1,n);}
+};
+struct Split {
+    void ForEachInRange(u64,u64,auto fn){fn(4,120);fn(192,256);}
+    void Subtract(u64 a,u64 n){assert(a==64 && n==56);}
+};
+int main(){
+    {
+        Memory m;
+        Split ranges;
+        BachataCompat::RetailShadow cache;
+        assert(cache.Capture(m,ranges,8,1));
+        m.guest[75]=1;
+        Page target;
+        target.fill(255);
+        cache.Upload(m,ranges,0,4096,[&](u64 a,u64 n){
+            memcpy(target.data()+a,m.guest.data()+a,n);
+        });
+        for (unsigned i=0;i<4096;++i)
+            assert(target[i]==((i>=4&&i<64)||(i>=192&&i<256)?255:m.guest[i]));
+        assert(cache.Empty());
+    }
+    unsigned size,kept;
+    while(scanf("%u%u",&size,&kept)==2){
+        assert(size<=4096 && size%64==0 && kept<=63*size/64);
+        for(unsigned variant=0;variant<3;++variant) {
+            Memory m;
+            Dirty dirty{size};
+            BachataCompat::RetailShadow upload,download;
+            assert(upload.Capture(m,dirty,7,1));
+            assert(download.Capture(m,dirty,7,1));
+            // The log constrains the number of equal bytes, not their positions.
+            unsigned remaining=kept;
+            for(unsigned i=0;i<size/64;++i){
+                unsigned line=(variant==1?size/64-1-i:variant==2?(i*3)%(size/64):i);
+                unsigned same=std::min(remaining,63u);
+                if (remaining || variant==2) memset(m.guest.data()+64*line,17,64-same);
+                remaining-=same;
+            }
+            assert(!remaining);
+            Page cpu{};
+#ifdef PORT
+            struct {u64 start;std::vector<u8> bytes;} shadow{uintptr_t(m.guest.data()),std::vector<u8>(size)};
+            ForEachShadowRun(shadow,[&](size_t a,size_t b,bool guest){memset(cpu.data()+a,guest,b-a);});
+#else
+            for(unsigned i=0;i<size;i+=64)
+                memset(cpu.data()+i,m.guest[i]!=0,64);
+#endif
+            Page gpu{},expected{},input=m.guest;
+            gpu.fill(255);
+            unsigned equal=0;
+            for(unsigned i=0;i<4096;++i){
+                expected[i]=(i>=size||cpu[i])?input[i]:255;
+                equal+=cpu[i]&&!input[i];
+            }
+            assert(equal==kept);
+            upload.Upload(m,dirty,0,4096,[&](u64 a,u64 count){
+                assert(a+count<=4096);memcpy(gpu.data()+a,input.data()+a,count);
+            });
+            assert(gpu==expected && dirty.owned==cpu);
+            Page result;result.fill(255);
+            download.Publish(m,0,result.data(),size);
+            download.Release(0,4096);
+            assert(m.guest==expected);
+            m.generation=3;
+            assert(!upload.Capture(m,dirty,0,1));
+            m.generation=4;
+            assert(!upload.Capture(m,dirty,4095,2));
+            assert(upload.Capture(m,dirty,0,1));
+            m.physical++;
+            m.guest.fill(7);
+            upload.Publish(m,0,result.data(),size);
+            assert(m.guest.front()==7 && m.guest[size-1]==7);
+        }
+    }
+}

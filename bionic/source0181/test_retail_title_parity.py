@@ -73,6 +73,8 @@ def main():
     check_specific(src)
     from test_profile_gaps import check_gaps
     check_gaps(src)
+    from test_retail_shadow import check_shadow
+    check_shadow(src)
     discovery = (src / "shader_recompiler/ir/passes/resource_discover_pass.cpp").read_text()
     memory = (src / "core/memory.cpp").read_text()
     kernel = (src / "core/libraries/kernel/memory.cpp").read_text()

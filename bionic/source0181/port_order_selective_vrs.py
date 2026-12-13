@@ -68,7 +68,7 @@ void Rasterizer::SetOrderVrs(const GraphicsPipeline* pipeline,const RenderState&
     scheduler.RecordDeferred([rate](vk::CommandBuffer real) {
         const std::array<vk::FragmentShadingRateCombinerOpKHR,2> ops{
             vk::FragmentShadingRateCombinerOpKHR::eKeep,vk::FragmentShadingRateCombinerOpKHR::eKeep};
-        real.setFragmentShadingRateKHR(rate,ops);
+        real.setFragmentShadingRateKHR(&rate,ops.data());
     });
 }
 

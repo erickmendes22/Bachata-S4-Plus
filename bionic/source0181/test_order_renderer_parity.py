@@ -60,7 +60,7 @@ assert "device_chain.unlink<vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>()"
 assert "dynamic_states.push_back(vk::DynamicState::eFragmentShadingRateKHR)" in g
 assert "SetOrderVrs(pipeline,state,true,is_indexed)" in r and "SetOrderVrs(pipeline,state,false,is_indexed)" in r
 assert "fs->has_discard" in r and "exports.mask_export_enable" in r and "image.is_depth || image.is_written" in r
-assert "scheduler.RecordDeferred([rate]" in r and "real.setFragmentShadingRateKHR(rate,ops)" in r
+assert "scheduler.RecordDeferred([rate]" in r and "real.setFragmentShadingRateKHR(&rate,ops.data())" in r
 cpp=r'''
 #include "renderer_vulkan/order_vrs_parity.h"
 #include <cassert>

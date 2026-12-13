@@ -65,7 +65,66 @@ private:
 #include <utility>
 #include "video_core/buffer_cache/memory_tracker.h"
 using namespace VideoCore;
+#include "video_core/buffer_cache/retail_shadow.h"
+struct FakeMemory {
+    std::array<u8,4096> bytes{};
+    u64 generation=2;
+    u64 MappingGeneration(){return generation;}
+    bool OrderedPhysicalSpan(u64,u64,std::uint64_t& p){p=0;return true;}
+    void CopySparseMemory(u64 a,u8* dst,u64 n){assert(a==4096&&n==4096);memcpy(dst,bytes.data(),n);}
+};
+struct Owner {
+    template<bool wait>void SendCommand(auto fn){static_assert(wait);fn();}
+};
+struct BufferCache {
+    bool merge_guest_faults;
+    MemoryTracker* memory_tracker;
+    FakeMemory* memory;
+    Owner* liverpool;
+    BachataCompat::RetailShadow retail_shadow;
+    struct {
+        void ForEachInRange(u64 a,u64 n,auto f){f(a,a+n);}
+        void Subtract(u64 a,u64 n){assert(a==4096&&n==64);}
+    } gpu_modified_ranges;
+    int syncs{};
+    void InvalidateMemory(VAddr,u64,bool);
+    void GuestStore(VAddr,u64);
+    void ReadMemory(VAddr a,u64 n,bool write,bool) {
+        assert(write);
+        ++syncs;
+        memory_tracker->UnmarkRegionAsGpuModified(a,n,true);
+    }
+};
+@OWNER@
+void CompareFaults(bool merge) {
+    EmulatorSettings.mode=merge?Relaxed:Precise;
+    PageManager pm;
+    auto tracker=std::make_unique<MemoryTracker>(pm);
+    FakeMemory memory;
+    Owner owner;
+    BufferCache cache{merge,tracker.get(),&memory,&owner};
+    for(unsigned i=0;i<480;++i) {
+        tracker->ForEachUploadRange(4096,4096,true,[](auto,auto){},[]{});
+        cache.GuestStore(4099,1);
+        assert((pm.At(4096)==std::pair{0,0}));
+        memory.bytes[3]^=1;
+        unsigned bytes=0;
+        tracker->ForEachUploadRange(4096,4096,false,[](auto,auto){},[&] {
+            assert((pm.At(4096)==std::pair{1,0}));
+            cache.retail_shadow.Upload(memory,cache.gpu_modified_ranges,4096,4096,
+                [&](auto a,auto n){assert(a==4096);bytes+=n;});
+        });
+        assert(bytes==(merge?64:4096));
+    }
+    assert(cache.syncs==(merge?0:480));
+    memory.generation=3;
+    tracker->ForEachUploadRange(4096,4096,true,[](auto,auto){},[]{});
+    cache.GuestStore(4099,1);
+    assert(cache.syncs==(merge?1:481));
+}
 int main() {
+    CompareFaults(false);
+    CompareFaults(true);
     for (auto mode : {Precise, Relaxed}) {
         EmulatorSettings.mode=mode;
         PageManager pages;
@@ -170,6 +229,10 @@ int main() {
     std::cout<<"BACHATA_EFFECTIVE_DONOR_UPLOAD_TRANSACTION_PASS cross_region=2 cycles=4096\n";
 }
 ''')
+    owner=(src/"video_core/buffer_cache/buffer_cache.cpp").read_text()
+    methods=owner[owner.index("void BufferCache::GuestStore("):owner.index("void BufferCache::ReadMemory(")]
+    test=tmp/"test.cpp"
+    test.write_text(test.read_text().replace("@OWNER@",methods))
     binary=tmp/"test"
     subprocess.run(["c++","-std=c++23","-O2","-pthread","-I",str(tmp),"-I",str(src),str(tmp/"test.cpp"),"-o",str(binary)],check=True)
     subprocess.run([str(binary)],check=True)
