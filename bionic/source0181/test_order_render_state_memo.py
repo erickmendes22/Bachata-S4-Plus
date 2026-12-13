@@ -453,7 +453,8 @@ def program(source: Path) -> str:
     code = code.replace("#define LOG_INFO(...) ((void)0)", "template<class... T>void IgnoreLog(T&&...){}\nconstexpr int Render_Vulkan=0;\n#define LOG_INFO IgnoreLog")
     code = code.replace("VideoCore::TextureCache::", "TextureCache::")
     assert "@" not in code
-    return code + TESTS
+    # Also used as a translation unit by the barrier census fixture.
+    return '#include "common/bachata_title_ids.h"\n' + code + TESTS
 
 
 def run(directory: Path, source: Path, code: str, name: str, *, desktop=False, negative=False) -> None:
@@ -463,7 +464,6 @@ def run(directory: Path, source: Path, code: str, name: str, *, desktop=False, n
     args = shlex.split(os.environ.get("CXX", "c++")) + ["-std=c++23", "-O1", "-g", "-pthread",
         "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable", "-Wno-missing-field-initializers",
         "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I", str(source / "src"), str(path), "-o", str(exe)]
-    args.extend(["-include",str(source/"src/common/bachata_title_ids.h")])
     if not desktop: args.insert(1, "-D__ANDROID__")
     result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode:
