@@ -30,6 +30,7 @@ namespace VideoCore {
 enum class PageOp : s8 {None=0,Track=1,Untrack=-1};
 class PageManager {
 public:
+    unsigned updates{};
     std::pair<int,int> At(VAddr a) {
         std::lock_guard l{mutex};
         return counts[a/4096];
@@ -37,6 +38,7 @@ public:
     void UpdatePageWatchersForRegion(VAddr base,const Bounds& bounds,
         const RegionBits& writes,const RegionBits& reads,PageOp w,PageOp r) {
         std::lock_guard l{mutex};
+        ++updates;
         for(u64 i=bounds.start_word*PAGES_PER_WORD+bounds.start_page;
             i<=bounds.end_word*PAGES_PER_WORD+bounds.end_page;++i) {
             auto& n=counts[base/4096+i];
@@ -123,6 +125,32 @@ void CompareFaults(bool merge) {
     assert(cache.syncs==(merge?1:481));
 }
 int main() {
+    for(std::string_view serial:{"CUSA18723","CUSA02299","CUSA00093","CUSA00552","OTHER"}) {
+        PageManager pm;
+        auto tracker=std::make_unique<MemoryTracker>(pm,serial);
+        const bool retail=BachataCompat::IsRetailPort(serial);
+        constexpr u64 window=256*1024;
+        const u64 region=serial=="CUSA18723"?1_MB:retail?4_MB:16_MB;
+        assert(tracker->IsRegionCpuModified(region-4096,8192)==retail);
+        int slices=0;
+        tracker->ForEachUploadRange(region-4096,8192,true,[&](auto,u64 bytes){
+            assert(bytes==4096); ++slices;
+        },[]{});
+        assert(slices==2);
+        assert(!tracker->TryGuestWriteWindow(region+4096,4,window));
+        assert(tracker->IsRegionGpuModified(region,4096));
+        assert(!tracker->TryGuestWriteWindow(window-1,4,window));
+        constexpr u64 base=(1ULL<<40)-window;
+        assert(tracker->IsRegionCpuModified(base,window)==retail);
+        for(int i=0;i<128;++i) {
+            tracker->ForEachUploadRange(base,window,false,[](auto,auto){},[]{});
+            const unsigned before=pm.updates;
+            assert(tracker->TryGuestWriteWindow(base+(i%64)*4096,8,window));
+            assert(pm.updates==before+1);
+            for(unsigned j=0;j<64;++j)
+                assert((pm.At(base+j*4096)==std::pair{0,0}));
+        }
+    }
     CompareFaults(false);
     CompareFaults(true);
     for (auto mode : {Precise, Relaxed}) {

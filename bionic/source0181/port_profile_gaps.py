@@ -169,3 +169,6 @@ u32 EmulatorSettingsImpl::GetReadbacksMode() const {
     }
 #endif
 '''+text[a:])
+
+    import port_retail_tracker
+    port_retail_tracker.apply(src)
