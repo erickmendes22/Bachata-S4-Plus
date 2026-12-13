@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as d:
     write("core/emulator_settings.h",r'''
 #pragma once
 enum GpuReadbacksMode : int {Disabled, Relaxed, Precise};
-inline struct { unsigned GetReadbacksMode() const {return Precise;} } EmulatorSettings;
+inline struct { unsigned mode=Precise; unsigned GetReadbacksMode() const {return mode;} } EmulatorSettings;
 ''')
     write("video_core/page_manager.h",r'''
 #pragma once
@@ -66,6 +66,31 @@ private:
 #include "video_core/buffer_cache/memory_tracker.h"
 using namespace VideoCore;
 int main() {
+    for (auto mode : {Precise, Relaxed}) {
+        EmulatorSettings.mode=mode;
+        PageManager pages;
+        auto tracker=std::make_unique<MemoryTracker>(pages);
+        unsigned flushes=0;
+        for (int frame=0;frame<120;++frame) {
+            for(int i=0;i<4;++i) {
+                const VAddr addr=HIGHER_PAGE_SIZE+65536*i;
+                constexpr u64 length=65168;
+                u64 uploaded=0;
+                tracker->ForEachUploadRange(addr,length,true,
+                    [&](VAddr,u64 n){uploaded+=n;},[]{});
+                assert(uploaded==65536);
+                for (int j=0;j<16;++j)
+                    assert((pages.At(addr+4096*j)==std::pair{1,int(mode==Precise)}));
+                assert(tracker->IsRegionGpuModified(addr,length));
+                tracker->InvalidateRegion(addr+length-4,4,[&]{++flushes;});
+                tracker->UnmarkRegionAsGpuModified(addr,length,true);
+                assert(!tracker->IsRegionGpuModified(addr,length));
+                assert(tracker->IsRegionCpuModified(addr,length));
+            }
+        }
+        assert(flushes==480);
+    }
+    EmulatorSettings.mode=Precise;
     PageManager pm;
     auto t=std::make_unique<MemoryTracker>(pm);
     constexpr VAddr a=HIGHER_PAGE_SIZE-4096;

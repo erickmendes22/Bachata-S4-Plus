@@ -127,6 +127,8 @@ def main() -> None:
             apply_retail_inputs(args.source.resolve())
             from port_retail_specific import apply as apply_specific
             apply_specific(args.source.resolve())
+            from port_profile_gaps import apply as apply_gaps
+            apply_gaps(args.source.resolve())
             print("REAL_SHADPS4_0181_CMAKE_REGISTRY_RECONCILED",source_registry["changedGroups"])
     except Exception as e:
         import traceback

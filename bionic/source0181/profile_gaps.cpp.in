@@ -1,0 +1,207 @@
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cassert>
+#include <cstring>
+#include <cstdio>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <variant>
+#include <vector>
+#include "common/bachata_title_ids.h"
+#include "core/libraries/libc_internal/printf.h"
+namespace BachataCompat {
+std::string_view serial;
+bool Driveclub(){return IsDriveclub(serial);}
+bool SpiderMan(){return IsSpiderMan(serial);}
+bool EldenRing(){return IsEldenRing(serial);}
+}
+enum GpuReadbacksMode : int {Disabled, Relaxed, Precise};
+struct EmulatorSettingsImpl {
+    int m_configMode{};
+    struct {struct {std::optional<u32> game_specific_value;u32 value=2;
+        u32 get(int) const{return game_specific_value.value_or(value);}
+    } readbacks_mode;} m_gpu;
+    u32 GetReadbacksMode() const;
+};
+@SETTINGS@
+alignas(16) u8 guest[8192];
+namespace Core {
+enum MemoryProt {CpuWrite=2,CpuRead=1};
+struct Memory {
+    static Memory* Instance(){static Memory instance;return &instance;}
+    int QueryProtection(uintptr_t addr,void** start,void** end,u32* prot) {
+        *start=guest;*end=guest+sizeof(guest);*prot=3;
+        return addr<uintptr_t(guest)||addr>=uintptr_t(*end);
+    }
+    u64 generation=2;
+    u64 MappingGeneration(){return generation;}
+    bool TryWriteBacking(void* dst,const void* source,size_t n){memcpy(dst,source,n);return true;}
+    bool TryWriteBackingAtGeneration(u64 a,const void* b,u64 n,u64 gen){
+        return gen==generation && TryWriteBacking((void*)a,b,n);
+    }
+};
+namespace GuestCpu {
+struct HleCallFrame {u64 gpr[16]{},rsp{};std::array<std::array<u8,16>,8>xmm;};
+struct HleCallFailure{int error;const char* name;};
+using HleCallResult=std::variant<bool,HleCallFailure>;
+struct HleCallAdapter {virtual HleCallResult Invoke(HleCallFrame&)const=0;const char*Name()const{return "test";}};
+}
+}
+namespace Libraries::Kernel {int64_t sceKernelWrite(int,void*,size_t n){return n;}}
+namespace Libraries::LibcInternal {
+struct OrbisFILE {int _Handle;};
+@ACCESS@
+@PRINTF@
+void Paths(){
+    BachataCompat::serial="CUSA00093";
+    Core::GuestCpu::HleCallFrame frame{};
+    auto* dst=(char*)guest+sizeof(guest)-4;
+    strcpy((char*)guest,"%" "03u");
+    frame.rsp=uintptr_t(guest+128);
+    frame.gpr[7]=uintptr_t(dst);
+    frame.gpr[6]=uintptr_t(guest);
+    frame.gpr[2]=0;
+    for (unsigned i=0;i<1000;i++) {
+        frame.gpr[2]=i;
+        memset(dst,16,4);
+        SysvPrintHle(PrintKind::Sprintf).Invoke(frame);
+#ifdef OLD_FORMAT
+        assert(frame.gpr[0]==u64(-1)&&dst[0]==16);
+#else
+        char expected[4];snprintf(expected,sizeof(expected),"%03u",i);
+        assert(frame.gpr[0]==3&&!memcmp(dst,expected,4));
+#endif
+    }
+#ifndef OLD_FORMAT
+    frame.gpr[6]=3;frame.gpr[2]=uintptr_t(guest);frame.gpr[1]=777;
+    SysvPrintHle(PrintKind::Sprintf_s).Invoke(frame);
+    assert(frame.gpr[0]==u64(-1)&&!dst[0]);
+    frame.gpr[6]=4;
+    SysvPrintHle(PrintKind::Sprintf_s).Invoke(frame);
+    assert(frame.gpr[0]==3&&!strcmp(dst,"777"));
+    auto* saved=new(guest+256) Common::VaRegSave{};
+    saved->gp[3]=989;
+    auto* list=new(guest+512) Common::VaList{24,48,guest+1024,saved};
+    frame.gpr[6]=uintptr_t(guest);frame.gpr[2]=uintptr_t(list);
+    SysvPrintHle(PrintKind::Vsprintf).Invoke(frame);
+    assert(frame.gpr[0]==3&&!strcmp(dst,"989")&&list->gp_offset==24);
+    list->gp_offset=49;
+    assert(std::holds_alternative<Core::GuestCpu::HleCallFailure>(SysvPrintHle(PrintKind::Vsprintf).Invoke(frame)));
+#endif
+}
+}
+using ImageId=u32;
+enum class MemoryType{HostCached};
+namespace AmdGpu {enum class ImageType{Color2D};enum class ArrayMode{Array1DTiledThin1};}
+struct Extent3D{u32 x=1,y=1,z=1;bool operator==(const Extent3D&)const=default;};
+struct SubresourceExtent{bool operator==(const SubresourceExtent&)const=default;};
+namespace vk {
+enum class Format {eR32G32Sfloat};
+enum class ImageAspectFlagBits {eColor};
+struct BufferImageCopy{u64 bufferOffset;struct {ImageAspectFlagBits flag;u32 mip,layer,layers;} imageSubresource;Extent3D imageExtent;};
+}
+std::atomic<u32> g_guest_frames{};
+struct {u32 GetFrameNum(){return g_guest_frames;}} DebugState;
+struct Info {
+    VAddr guest_address{};vk::Format pixel_format{};AmdGpu::ImageType type{};Extent3D size;
+    SubresourceExtent resources;u32 num_samples=1,guest_size=8;struct {bool is_tiled=false;} props;
+    AmdGpu::ArrayMode array_mode{};
+};
+struct Image{Info info; bool SafeToDownload(){return true;}};
+struct Pool {
+    struct Block {u8* buffer;u8* mapped;u64 offset;void Invalidate()const{}};
+    std::set<u8*> live;
+    Block Request(u64 n,MemoryType,u64,bool){auto* p=new u8[n];live.insert(p);return {p,p,0};}
+    void FreeDeferred(Block b){assert(live.erase(b.buffer));delete[] b.buffer;}
+    ~Pool(){for(auto* p:live)delete[] p;}
+};
+struct TextureCache {
+    Image slot_images[4];
+    std::mutex download_images_mutex;
+    std::set<ImageId> download_images,tiny_download_images;
+    struct {
+        Pool pool;
+        Pool& GetStagingPool(){return pool;}
+        void DownloadImage(Image*,u8* dst,std::span<const vk::BufferImageCopy> copies){
+            float result[2]={float(g_guest_frames.load()+1),1.0f};
+            memcpy(dst+copies.front().bufferOffset,result,sizeof(result));
+        }
+    }runtime;
+    struct {int waits=0;std::vector<std::function<void()>> callbacks;
+        void DeferOperation(std::function<void()> f){callbacks.push_back(f);}
+        void Finish(){++waits;}
+        void Retire(){for(auto& f:callbacks) f();callbacks.clear();}
+    }scheduler;
+    void SynchronizeAliasDownload(ImageId){}
+#ifdef DONOR
+    @DONOR@
+    void QueueExposureReadback(ImageId);
+#else
+    @FIELDS@
+    void QueueEldenExposure(ImageId);
+#endif
+};
+#ifdef DONOR
+@REF@
+#else
+@METHODS@
+#endif
+int main() {
+    Libraries::LibcInternal::Paths();
+    EmulatorSettingsImpl settings;
+    for(auto s:{"CUSA18723","CUSA02299","CUSA00093","CUSA00552","OTHER"}){
+        BachataCompat::serial=s;
+        auto& cfg=settings.m_gpu.readbacks_mode;
+        cfg.game_specific_value.reset();cfg.value=2;
+        assert(settings.GetReadbacksMode()==(BachataCompat::EldenRing()||BachataCompat::SpiderMan()?1:2));
+        cfg.game_specific_value=2;assert(settings.GetReadbacksMode()==2);
+        cfg.game_specific_value.reset();cfg.value=0;assert(settings.GetReadbacksMode()==0);
+    }
+    TextureCache cache;
+    float output[4][2]{};
+    for(int i=0;i<4;++i) cache.slot_images[i].info.guest_address=uintptr_t(output[i]);
+    for(int i=0;i<256;i++){
+        int id=i%4;
+        g_guest_frames=i;
+        auto last=cache.scheduler.waits;
+        cache.download_images.insert(id);
+#ifdef DONOR
+        cache.QueueExposureReadback(id);
+        cache.DownloadExposureSamples();
+#else
+        cache.QueueEldenExposure(id);
+        cache.DownloadEldenExposure();
+#endif
+        assert(cache.download_images.empty()&&output[id][1]==1);
+        assert(output[id][0]<=i+1&&output[id][0]>=i-3);
+        printf("sample %d %.0f %d\n",i,output[id][0],cache.scheduler.waits-last);
+        if(i<8 ? i!=1 : i%13<7) cache.scheduler.Retire();
+        if(i==7) assert(cache.scheduler.waits==1);
+    }
+    cache.scheduler.Retire();
+#ifndef DONOR
+    auto* memory=Core::Memory::Instance();
+    memory->generation=3;
+    cache.QueueEldenExposure(0);
+    cache.download_images.insert(0);
+    cache.DownloadEldenExposure();
+    assert(cache.download_images.empty() && cache.elden_exposure_downloads.size()==1);
+    assert(cache.runtime.pool.live.empty());
+    memory->generation=4;
+    cache.DownloadEldenExposure();
+    cache.scheduler.Retire();
+    assert(cache.elden_exposure_downloads.empty() && cache.runtime.pool.live.empty());
+    cache.slot_images[0].info.guest_size=4;
+    cache.QueueEldenExposure(0);
+    assert(cache.elden_exposure_downloads.empty());
+#endif
+}

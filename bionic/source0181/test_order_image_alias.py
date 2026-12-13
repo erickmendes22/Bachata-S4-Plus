@@ -228,7 +228,7 @@ struct TextureCache {
  std::atomic<u64>registry_generation{};u64 total_used_memory{},gc_tick{};
  Metadata surface_metadata;bool readback_linear_images=false;std::set<ImageId>download_images;
  std::map<u32, ImageId> driveclub_depth_twins;
- std::set<ImageId> elden_exposure_downloads;
+ std::vector<ImageId> elden_exposure_downloads;
  @ORDER_EXACT_MEMO@
  @ALIAS_MEMBERS@
  bool ImageAliasesEnabled()const;void PublishAliasWrite(ImageId);

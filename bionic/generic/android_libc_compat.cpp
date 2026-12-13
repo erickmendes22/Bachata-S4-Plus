@@ -21,6 +21,7 @@
 #include "core/libraries/libs.h"
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 #include "common/va_ctx.h"
+#include "common/bachata_compat_profile.h"
 #include "common/logging/log.h"
 #include "core/guest_cpu/guest_callback.h"
 #include "core/libraries/libc_internal/printf.h"
@@ -423,13 +424,16 @@ void PS4_SYSV_ABI GuestClearerr(OrbisFILE* file) {
                             sizeof(*file), true)) file->_Mode &= ~u16{0x300};
 }
 
-enum class PrintKind { Printf, Sprintf, Snprintf, Fprintf };
+enum class PrintKind { Printf, Sprintf, Snprintf, Fprintf, Sprintf_s, Vsprintf };
 class SysvPrintHle final : public Core::GuestCpu::HleCallAdapter {
 public:
     explicit SysvPrintHle(PrintKind mode_) : mode(mode_) {}
     Core::GuestCpu::HleCallResult Invoke(Core::GuestCpu::HleCallFrame& frame) const override {
         constexpr std::array<std::size_t, 6> regs{7, 6, 2, 1, 8, 9};
-        const std::size_t fixed = mode == PrintKind::Printf ? 1 : (mode == PrintKind::Snprintf ? 3 : 2);
+        const bool secure = mode == PrintKind::Sprintf_s;
+        const bool bounded = mode == PrintKind::Snprintf || secure;
+        const bool from_list = mode == PrintKind::Vsprintf;
+        const std::size_t fixed = mode == PrintKind::Printf ? 1 : (bounded ? 3 : 2);
         const auto fmt_addr = static_cast<std::uintptr_t>(frame.gpr[regs[fixed - 1]]);
         std::string format;
         if (!GuestString(reinterpret_cast<const char*>(fmt_addr), 4096, format) ||
@@ -446,6 +450,18 @@ public:
             static_cast<u32>(fixed * sizeof(u64)), 48,
             reinterpret_cast<void*>(frame.rsp + sizeof(u64)), &saved
         };
+        if (from_list) {
+            const auto source = frame.gpr[regs[2]];
+            if (!GuestAccess(source, sizeof(arguments), false))
+                return Core::GuestCpu::HleCallFailure{EFAULT, Name()};
+            std::memcpy(&arguments, reinterpret_cast<const void*>(source), sizeof(arguments));
+            if (arguments.gp_offset > 48 || arguments.gp_offset % 8 ||
+                arguments.fp_offset < 48 || arguments.fp_offset > sizeof(saved) ||
+                (arguments.fp_offset - 48) % 16 ||
+                !GuestAccess(reinterpret_cast<std::uintptr_t>(arguments.reg_save_area), sizeof(saved), false) ||
+                !GuestAccess(reinterpret_cast<std::uintptr_t>(arguments.overflow_arg_area), sizeof(u64), false))
+                return Core::GuestCpu::HleCallFailure{EFAULT, Name()};
+        }
         constexpr std::size_t MaxOutput = 1024 * 1024;
         char* dst = nullptr;
         std::size_t cap = MaxOutput;
@@ -455,27 +471,32 @@ public:
             dst = buffer.data();
         } else {
             dst = reinterpret_cast<char*>(frame.gpr[regs[0]]);
-            if (mode == PrintKind::Snprintf) cap = frame.gpr[regs[1]];
-            if (cap > MaxOutput ||
-                (cap && !GuestAccess(reinterpret_cast<std::uintptr_t>(dst), cap, true))) {
+            const bool drive = BachataCompat::Driveclub();
+            if (bounded) cap = frame.gpr[regs[1]];
+            if (!bounded && !drive && !GuestAccess(reinterpret_cast<std::uintptr_t>(dst), cap, true)) {
                 frame.gpr[0] = static_cast<u64>(-1);
                 return true;
             }
-            if (mode == PrintKind::Sprintf) {
-                // No dest length is present in sprintf's ABI. Require a mapped
-                // writable region of this size and never write beyond it.
+            if (!bounded) {
+                // sprintf has no capacity argument. Query the guest mapping before
+                // validating it. A small stack destination rarely has 1 MiB left.
                 void* start{};
                 void* end{};
                 u32 prot{};
-                if (Core::Memory::Instance()->QueryProtection(
-                        reinterpret_cast<std::uintptr_t>(dst), &start, &end, &prot) != 0 ||
+                const auto address = reinterpret_cast<std::uintptr_t>(dst);
+                if (!address || Core::Memory::Instance()->QueryProtection(address, &start, &end, &prot) ||
+                    address < reinterpret_cast<std::uintptr_t>(start) ||
+                    address >= reinterpret_cast<std::uintptr_t>(end) ||
                     !(prot & static_cast<u32>(Core::MemoryProt::CpuWrite))) {
                     frame.gpr[0] = static_cast<u64>(-1);
                     return true;
                 }
-                cap = std::min<std::size_t>(MaxOutput,
-                          reinterpret_cast<std::uintptr_t>(end) -
-                          reinterpret_cast<std::uintptr_t>(dst));
+                cap = std::min<std::size_t>(MaxOutput, reinterpret_cast<std::uintptr_t>(end) - address);
+            }
+            if (cap > MaxOutput || (secure && !cap) ||
+                (cap && (bounded || drive) && !GuestAccess(reinterpret_cast<std::uintptr_t>(dst), cap, true))) {
+                frame.gpr[0] = static_cast<u64>(-1);
+                return true;
             }
         }
         struct Context { char* destination; std::size_t capacity; };
@@ -489,6 +510,12 @@ public:
         };
         const auto result = _vsnprintf(writer, reinterpret_cast<char*>(&output),
                                        format.c_str(), &arguments);
+        if ((secure || (BachataCompat::Driveclub() && (mode == PrintKind::Sprintf || from_list))) &&
+            (result < 0 || static_cast<std::size_t>(result) >= cap)) {
+            if (cap) dst[0] = 0;
+            frame.gpr[0] = static_cast<u64>(-1);
+            return true;
+        }
         if ((mode == PrintKind::Printf || mode == PrintKind::Fprintf) && result >= 0) {
             const auto written = std::min<std::size_t>(result, MaxOutput - 1);
             if (mode == PrintKind::Printf) {
@@ -667,6 +694,10 @@ void RegisterFexLibcCompatAliases(Core::Loader::SymbolsResolver* sym) {
     AddPrintfAlias(sym, "hcuQgD53UxM", PrintKind::Printf);
     AddPrintfAlias(sym, "hcuQgD53UxM", PrintKind::Printf, "libSceLibcInternal");
     AddPrintfAlias(sym, "tcVi5SivF7Q", PrintKind::Sprintf);
+    if (BachataCompat::Driveclub()) {
+        AddPrintfAlias(sym, "xEszJVGpybs", PrintKind::Sprintf_s);
+        AddPrintfAlias(sym, "jbz9I9vkqkk", PrintKind::Vsprintf);
+    }
     AddPrintfAlias(sym, "eLdDw6l0-bU", PrintKind::Snprintf);
     AddPrintfAlias(sym, "eLdDw6l0-bU", PrintKind::Snprintf, "libSceLibcInternal");
     AddPrintfAlias(sym, "fffwELXNVFA", PrintKind::Fprintf);

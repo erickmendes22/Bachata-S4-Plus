@@ -221,7 +221,7 @@ struct TextureCache {
     bool readback_linear_images=true;
     std::set<ImageId> download_images;
     std::map<u32, ImageId> driveclub_depth_twins;
-    std::set<ImageId> elden_exposure_downloads;
+    std::vector<ImageId> elden_exposure_downloads;
     struct {u64 writes=0;void Write(VAddr,u64){++writes;}}surface_metadata;
     std::function<void()> on_refresh;
     bool BindingMemoEnabled()const{
