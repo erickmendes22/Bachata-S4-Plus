@@ -241,3 +241,81 @@ u32 EmulatorSettingsImpl::GetReadbacksMode() const {
                 DrainDrawQueue();
                 break;
             case PM4ItOpcode::Nop:''')
+
+    # Spider's priority waiter may outlive the draw thread. Retire guest-visible
+    # bytes and labels only on the command owner, after its own timeline check.
+    gpu = src / "video_core"
+    lp = gpu / "amdgpu/liverpool.cpp"
+    lh = gpu / "amdgpu/liverpool.h"
+    vk = gpu / "renderer_vulkan"
+    change(lh, "    std::atomic<u32> cp_fence_epoch{};", """    struct FenceWake {
+        std::mutex guard;
+        bool live{true};
+    };
+    std::shared_ptr<FenceWake> fence_wake = std::make_shared<FenceWake>();
+    std::atomic<u32> cp_fence_epoch{};""")
+    change(lh, "    void DrainDrawQueue();", """    void DrainDrawQueue();
+    void WakeOnSpiderCompletion(u64 tick);""")
+    change(lp, "Liverpool::~Liverpool() {", """Liverpool::~Liverpool() {
+    {
+        std::scoped_lock lock{fence_wake->guard};
+        fence_wake->live=false;
+    }""")
+    change(lp, "void Liverpool::ProcessCommands() {", """void Liverpool::WakeOnSpiderCompletion(u64 tick) {
+    rasterizer->GetScheduler().DeferPriorityAt(tick,[this, state=fence_wake] {
+        std::scoped_lock lifetime{state->guard};
+        if (!state->live) return;
+        cp_fence_epoch.fetch_add(1,std::memory_order_seq_cst);
+        if (cp_parking.load(std::memory_order_seq_cst)) {
+            std::scoped_lock lock{submit_mutex};
+            submit_cv.notify_all();
+        }
+    });
+}
+
+void Liverpool::ProcessCommands() {""")
+    change(vk / "vk_scheduler.h", """        {
+            std::unique_lock lk(priority_pending_ops_mutex);
+            priority_pending_ops.emplace(std::move(func), CurrentTick());""", """        DeferPriorityAt(CurrentTick(),std::move(func));
+    }
+    void DeferPriorityAt(u64 tick, Common::UniqueFunction<void>&& func) {
+        {
+            std::unique_lock lk(priority_pending_ops_mutex);
+            priority_pending_ops.emplace(std::move(func), tick);""")
+    change(vk / "vk_rasterizer.cpp", "    if (tick) scheduler.Flush();", """    if (tick) {
+        scheduler.Flush();
+        liverpool->WakeOnSpiderCompletion(*tick);
+    }""")
+    change(tex, "download_images.size() != 1 || (early && spider_scene_readback.staging.buffer)",
+           "download_images.size() != 1")
+    change(tex, "staged.staging.buffer && staged.tick < scheduler.CurrentTick() &&",
+           "staged.staging.buffer && (early || staged.tick < scheduler.CurrentTick()) &&")
+    # Short handoffs stay runnable. Don't spin on a full ring or a deep drain.
+    change(lp, "    // Register before rechecking. A completion racing registration must", """    if (!capacity && draw_mask>=1023 && draw_head-recorded_draws.load(std::memory_order_acquire)<16) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::microseconds(50);
+        do {
+            for (unsigned n=0;n<32;++n) {
+                if (recorded_draws.load(std::memory_order_acquire)>=target) return;
+#if defined(__aarch64__)
+                asm volatile("yield");
+#endif
+            }
+        } while (std::chrono::steady_clock::now()<deadline);
+    }
+    // Register before rechecking. A completion racing registration must""")
+
+    import shutil
+    shutil.copyfile(Path(__file__).with_name("retail_hints.h"), src/"common/retail_hints.h")
+    thread = src/"common/thread.cpp"
+    change(thread, '#include "common/thread.h"', '#include "common/thread.h"\n#include "common/retail_hints.h"')
+    change(thread, '    ApplyDaedalusRenderAffinity(name);', '''    ApplyDaedalusRenderAffinity(name);
+    RetailHints::Name(name,BachataCompat::SpiderMan(),BachataCompat::EldenRing());''')
+    presenter=vk/"vk_presenter.cpp"
+    change(presenter, '#include "video_core/retail_cost.h"', '''#include "video_core/retail_cost.h"
+#include "common/retail_hints.h"
+#include "common/bachata_compat_profile.h"''')
+    change(presenter, '    if(presented && !is_reusing_frame && is_game_frame) {',
+           '''    if(presented && !is_reusing_frame && is_game_frame) {
+#ifdef __ANDROID__
+        if (BachataCompat::SpiderMan() || BachataCompat::EldenRing()) RetailHints::State().Frame();
+#endif''')

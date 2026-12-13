@@ -464,6 +464,37 @@ int main() {
         subprocess.run(["c++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-I", str(src),
                         "-x", "c++", "-", "-o", str(binary)], input=code, text=True, check=True)
         subprocess.run([str(binary)], check=True)
+        # Exercise real worker registration with fake Android session functions.
+        hints = r"""#define __ANDROID__
+#include "common/retail_hints.h"
+#include <cassert>
+#include <thread>
+#include <atomic>
+static int reports, closed;
+int main(){
+ using namespace RetailHints;
+ auto& s=State();
+ s.manager=[]()->void*{return &State();};
+ s.create=[](void* p,const int32_t* t,size_t n,int64_t target){assert(n==2&&t[0]!=t[1]&&target==16666667);return p;};
+ s.close=[](void*){closed++;};
+ s.report=[](void*,int64_t ns){assert(ns>0);reports++;return 0;};
+ Name("Game:Main",false,false);
+ assert(!s.workers[0].tid);
+ Name("Game:Main",false,true);
+ std::atomic<int> stage{};
+ std::thread t([&]{Name("GXRenderThread",false,true);stage=1;while(stage==1)std::this_thread::yield();});
+ while(!stage)std::this_thread::yield();
+ s.Frame(); assert(!reports);
+ for(int i=0;i<100 && !reports;++i) s.Frame();
+ assert(reports==1);
+ stage=2;t.join();assert(closed==1&&!s.session);
+ s.Frame();assert(!s.session);
+}
+"""
+        subprocess.run(["c++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-I", str(src),
+                        "-x", "c++", "-", "-o", str(binary), "-pthread", "-ldl"],
+                       input=hints, text=True, check=True)
+        subprocess.run([str(binary)], check=True, timeout=15)
     print("BACHATA_DAEDALUS_DISTANCE_PM4_READBACK_PASS")
 
 

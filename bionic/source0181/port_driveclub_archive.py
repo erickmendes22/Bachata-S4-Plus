@@ -22,6 +22,7 @@ def apply(root: Path) -> None:
          """    game_info.game_serial = id;
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
     BachataSaf::SetDirectorySnapshots(BachataCompat::IsDriveclub(id));
+    BachataSaf::SetAssetReuse(BachataCompat::IsEldenRing(id) || BachataCompat::IsSpiderMan(id));
 #endif""")
 
     edit("core/file_sys/fs.h", "#include <memory>", "#include <map>\n#include <memory>")

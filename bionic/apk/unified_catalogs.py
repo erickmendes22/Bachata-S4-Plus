@@ -101,6 +101,43 @@ def elden_ring_patches(xml):
             ET.SubElement(lines, "Line", Type="bytes", Address=address, Value=value)
         if patch is not original:
             root.append(patch)
+    # Daedalus 01.00 recipes. The first four match the recorded performance profile.
+    effects = [
+        ("Disable depth of field", "Desativar profundidade de campo", True, [
+            ("0x01d05635", "410f95443758", "41c644375800"),
+        ]),
+        ("Disable ToneMap bloom", "Desativar bloom", True, [
+            ("0x02e84fb6", "0f848c180000", "e98d18000090"),
+        ]),
+        ("Disable screen-space ambient occlusion", "Desativar oclusão de ambiente (SSAO)", True, [
+            ("0x01d05483", "803a000f9547fa", "c647fa000f1f00"),
+        ]),
+        ("Disable decals", "Desativar decalques", True, [
+            ("0x01d05f39", "803c08000f9507", "c607000f1f4000"),
+        ]),
+        ("Directional shadows: one cascade", "Usar uma cascata de sombras", False, [
+            ("0x02d9038b", "c783247c000004000000", "c783247c000001000000"),
+        ]),
+        ("Disable dynamic mesh shadows", "Desativar sombras de malhas dinâmicas", False, [
+            ("0x02e04eb8", "7425", "6690"),
+        ]),
+        ("Use coarsest available mesh LOD", "Usar o nível mínimo de detalhe das malhas", False, [
+            ("0x02d04fe7", "7717ffc9", "6690ffc9"),
+            ("0x02d4c90d", "7717ffc9", "6690ffc9"),
+            ("0x02d1afbc", "7711ffc9", "6690ffc9"),
+        ]),
+        ("Limit grass instances to 2048", "Limitar a vegetação a 2048 instâncias", False, [
+            ("0x01f04054", "e8979b1601", "b800080000"),
+        ]),
+    ]
+    for name, note, active, writes in effects:
+        patch = ET.SubElement(root, "Metadata", Title="Elden Ring", Name=name, Note=note,
+                              Author="Daedalus", PatchVer="1.0", AppVer="01.00",
+                              AppElf="eboot.bin", isEnabled=str(active).lower())
+        lines = ET.SubElement(patch, "PatchList")
+        for address, expected, value in writes:
+            ET.SubElement(lines, "Line", Type="bytes", Address=address,
+                          Expected=expected, Value=value)
     for patch in root.findall("Metadata"):
         patch.set("RequireAllExpected", "true")
         patch.set("StrictAppVersion", "true")

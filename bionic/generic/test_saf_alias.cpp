@@ -115,6 +115,22 @@ int main(int argc,char** argv) {
     auto host=BachataSaf::Resolve("PhyreFIOS2/gra/shader/shader.GNM.phyre");
     assert(host && std::filesystem::exists(*host));
 
+    const auto asset="/app0/gra/shader/shader.GNM.phyre";
+    BachataSaf::SetAssetReuse(true);
+    auto a=BachataSaf::OpenFd(asset,true);
+    const auto requests=g_requests;
+    bool dir=true;
+    assert(BachataSaf::StatPath(asset,&dir) && !dir);
+    auto b=BachataSaf::OpenFd(asset,true);
+    assert(a && b && *a!=*b && requests==g_requests);
+    ::close(*a);
+    BachataSaf::SetAssetReuse(false);
+    assert(::pread(*b,bytes.data(),4,0)==4 && std::string_view(bytes.data(),4)=="TEST");
+    ::close(*b);
+    auto c=BachataSaf::OpenFd(asset,true);
+    assert(c && g_requests>requests);
+    ::close(*c);
+
     const auto undefined = "/app0/gra/shader/absent.rpk";
     assert(!BachataSaf::StatPath(undefined));
     const auto unconfigured_requests = g_requests;

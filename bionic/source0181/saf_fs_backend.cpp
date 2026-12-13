@@ -17,7 +17,7 @@ namespace Core::FileSys {
 namespace {
 
 // A counterpart to Release 0.2.6/0.2.7 SafFsBackend::Open:
-// - one broker-provided independent read-only descriptor for each guest open,
+// - one independently owned read-only descriptor for each guest open,
 // - no synthesized /proc/self/fd symlink or reliance on a host filesystem,
 // - positional reads and read-only copy-mmap via IFile,
 // - fd lifetime tied to this IFile rather than a separate 512-entry cache.
@@ -136,7 +136,7 @@ private:
 } // namespace
 
 std::unique_ptr<IFile> OpenSafGuestFile(std::string_view guest_path) {
-    const auto fd = BachataSaf::OpenFd(guest_path);
+    const auto fd = BachataSaf::OpenFd(guest_path, true);
     if (!fd) return {};
     auto file = std::make_unique<SafGuestFile>(*fd);
     if (!file->IsOpen()) {

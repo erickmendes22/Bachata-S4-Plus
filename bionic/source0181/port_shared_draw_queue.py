@@ -17,7 +17,7 @@ def apply(root: Path):
     u64 draw_head{},draw_tail{};
     alignas(64) std::atomic<u64> published_draws{};
     std::atomic<bool> draw_sleeping{};
-    alignas(64) std::atomic<bool> cp_sleeping{};
+    alignas(64) std::atomic<u64> cp_wait_ticket{};
     bool retail_publication{};
     void CommitDraw();
     void WaitDrawTicket(u64 target, bool capacity);""")
@@ -53,7 +53,8 @@ def apply(root: Path):
         lk.unlock();
         draw_cv.notify_all();""", """        if (retail_publication) {
             recorded_draws.store(++draw_tail,std::memory_order_seq_cst);
-            if (cp_sleeping.load(std::memory_order_seq_cst)) {
+            const auto target=cp_wait_ticket.load(std::memory_order_seq_cst);
+            if (target && (draw_mask<1023 || target==draw_tail)) {
                 std::scoped_lock lk{draw_mutex};
                 draw_cv.notify_all();
             }
@@ -76,7 +77,7 @@ void Liverpool::WaitDrawTicket(u64 target, bool capacity) {
     // Register before rechecking. A completion racing registration must
     // either be visible to the predicate or observe the registered waiter.
     std::unique_lock lk{draw_mutex};
-    cp_sleeping.store(true,std::memory_order_seq_cst);
+    cp_wait_ticket.store(target,std::memory_order_seq_cst);
     Common::BachataProgress::WaitOnce(draw_cv,lk,
         [&]{return recorded_draws.load(std::memory_order_seq_cst)>=target;},
         [&]{
@@ -84,7 +85,7 @@ void Liverpool::WaitDrawTicket(u64 target, bool capacity) {
             LOG_WARNING(Render_Vulkan,"BACHATA_GPU_WAIT capacity={} target={} recorded={}",
                         capacity,target,recorded_draws.load(std::memory_order_acquire));
         });
-    cp_sleeping.store(false,std::memory_order_seq_cst);
+    cp_wait_ticket.store(0,std::memory_order_seq_cst);
 }
 """ + anchor)
     replace(cpp, """    {

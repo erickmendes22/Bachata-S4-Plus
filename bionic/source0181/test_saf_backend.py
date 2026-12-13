@@ -58,7 +58,7 @@ virtual bool IsWriteOnly()const{return false;}
 #pragma once
 #include <optional>
 #include <string_view>
-namespace BachataSaf {std::optional<int> OpenFd(std::string_view);}
+namespace BachataSaf {std::optional<int> OpenFd(std::string_view,bool);}
 """,
 "common/logging/log.h":r"""
 #pragma once
@@ -81,7 +81,8 @@ MAIN=r"""
 #include <unistd.h>
 using namespace Core::FileSys;
 static std::string filename;
-std::optional<int> BachataSaf::OpenFd(std::string_view name) {
+std::optional<int> BachataSaf::OpenFd(std::string_view name,bool positional) {
+    assert(positional);
 if(name!="app0/test.bin"&&name!="/app0/test.bin")return {};
 int fd=::open(filename.c_str(),O_RDONLY|O_CLOEXEC);
 if(fd<0)return {};

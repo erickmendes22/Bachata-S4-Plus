@@ -18,7 +18,9 @@ bool List(std::string_view guest_directory, std::vector<Entry>& entries);
 // Lightweight broker STAT: no provider file descriptor or data copy.
 bool StatPath(std::string_view guest_path, bool* is_directory = nullptr);
 // Direct independent provider fd for 0.18.1 IFile, matching Release SafFsBackend.
-std::optional<int> OpenFd(std::string_view guest_path);
+std::optional<int> OpenFd(std::string_view guest_path, bool positional);
+inline std::optional<int> OpenFd(std::string_view guest_path) { return OpenFd(guest_path,false); }
+void SetAssetReuse(bool enabled);
 std::optional<int> DuplicateFd(const std::filesystem::path& path);
 void Shutdown();
 }

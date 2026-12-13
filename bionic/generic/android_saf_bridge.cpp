@@ -28,8 +28,17 @@ struct Session {
     std::size_t directory_entries{};
     bool directory_snapshots{};
     bool active=false;
+    bool reuse_assets{};
+    std::unordered_map<std::string,int> assets;
+    void ResetAssets() {
+        for (auto& [_,fd]:assets) close(fd);
+        assets.clear();
+        reuse_assets=false;
+    }
+    ~Session() { ResetAssets(); }
 
     void ResetDirectories() {
+        ResetAssets();
         directories.clear();
         absent.clear();
         directory_entries = 0;
@@ -95,6 +104,15 @@ struct Stat {bool directory{};std::uint64_t size{};};
 constexpr int NotFound = 1; // SAF broker STATUS_NOT_FOUND
 
 std::optional<Stat> GetStat(const Session& s,std::string_view rel,bool* absent=nullptr) {
+    if (s.reuse_assets) {
+        if (auto it=s.assets.find(std::string(rel));it!=s.assets.end()) {
+            struct stat st{};
+            if (fstat(it->second,&st)==0 && st.st_size>=0) {
+                if (absent) *absent=false;
+                return Stat{false,static_cast<std::uint64_t>(st.st_size)};
+            }
+        }
+    }
     auto r=Protocol::Request(s.socket,s.token,1,Remote(s,rel));
     if (absent) *absent = r.status == NotFound;
     if(r.status!=0 || r.bytes.size()!=17)return std::nullopt;
@@ -348,12 +366,29 @@ bool IsVirtualPath(const fs::path& path) {
 // BACHATA_RELEASE026_SAF_DIRECT_FD: issue an independent BSF1 OPEN per
 // emulated file rather than first creating a symlink in app-private storage.
 // FEX no longer depends on /proc/self/fd while reading game assets.
-std::optional<int> OpenFd(std::string_view guest) {
+void SetAssetReuse(bool enabled) {
+    auto& s=S();
+    std::scoped_lock lk(s.lock);
+    s.ResetAssets();
+    s.reuse_assets=enabled;
+}
+std::optional<int> OpenFd(std::string_view guest, bool positional) {
     auto relative=GuestPath(guest);
     if(!relative)return std::nullopt;
     auto& s=S();
     std::scoped_lock lk(s.lock);
     if(!s.active || s.absent.contains(*relative))return std::nullopt;
+    // SafGuestFile uses pread exclusively and owns its logical cursor. Never
+    // share an open file description with users that depend on kernel offsets.
+    const bool reuse=positional && s.reuse_assets;
+    if (reuse) {
+        if (auto it=s.assets.find(*relative);it!=s.assets.end()) {
+            const int fd=fcntl(it->second,F_DUPFD_CLOEXEC,0);
+            if (fd>=0) return fd;
+            close(it->second);
+            s.assets.erase(it);
+        }
+    }
     std::string canonical=*relative;
     auto reply=Protocol::Request(s.socket,s.token,3,Remote(s,canonical));
     if((reply.status!=0 || reply.fd<0)) {
@@ -370,6 +405,18 @@ std::optional<int> OpenFd(std::string_view guest) {
         return std::nullopt;
     }
     std::fprintf(stderr,"BACHATA_RELEASE026_SAF_DIRECT_FD_OPEN relative=%s\n",canonical.c_str());
+    if (reuse) {
+        struct stat info{};
+        if (!fstat(reply.fd,&info) && S_ISREG(info.st_mode)) {
+            if (s.assets.size()>=64) {
+                auto victim=s.assets.begin();
+                close(victim->second);
+                s.assets.erase(victim);
+            }
+            const int saved=fcntl(reply.fd,F_DUPFD_CLOEXEC,0);
+            if (saved>=0) s.assets.emplace(*relative,saved);
+        }
+    }
     return reply.fd; // caller must close; independent of cached symlink handles
 }
 std::optional<int> DuplicateFd(const fs::path& host) {
