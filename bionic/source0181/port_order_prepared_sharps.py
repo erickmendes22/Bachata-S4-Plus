@@ -23,6 +23,7 @@ HEADER=r'''#pragma once
 #include <vector>
 #ifdef __linux__
 #include <sys/resource.h>
+#include <sched.h>
 #endif
 namespace BachataPreparedSharps {
 using U64=std::uint64_t;
@@ -109,10 +110,17 @@ class Worker {
     std::condition_variable cv;
     std::deque<std::function<void()>> queue;
     std::vector<std::jthread> threads;
-    void Run(std::stop_token stop) {
+    void Run(std::stop_token stop, bool idle) {
+        (void)idle;
 #ifdef __linux__
         // Donor preparation uses spare CPU cycles, not the GPU recorder's priority.
-        (void)setpriority(PRIO_PROCESS,0,10);
+        if (idle) {
+            sched_param param{};
+            if (sched_setscheduler(0,SCHED_IDLE,&param)!=0)
+                (void)setpriority(PRIO_PROCESS,0,19);
+        } else {
+            (void)setpriority(PRIO_PROCESS,0,10);
+        }
 #endif
         for(;;) {
             std::unique_lock lock{mutex};
@@ -131,11 +139,14 @@ class Worker {
         threads.clear(); // join before the queue and synchronization state die
     }
 public:
-    explicit Worker(unsigned count=1) {
+    explicit Worker(unsigned count=1, void (*start)(unsigned)=nullptr) {
         threads.reserve(count);
         try {
             for(unsigned i=0;i<count;++i)
-                threads.emplace_back([this](std::stop_token stop){Run(stop);});
+                threads.emplace_back([this,i,start](std::stop_token stop){
+                    if(start) start(i);
+                    Run(stop,start!=nullptr);
+                });
         } catch(...) {
             Stop();
             throw;

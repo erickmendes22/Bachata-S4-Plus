@@ -62,3 +62,6 @@ if "BACHATA_ISS_APPCONTENT_BOOT" in app:
     assert 'FEXCore::Config::Set(FEXCore::Config::CONFIG_DYNAMICL1CACHE, "0")' in engine
     assert 'std::getenv("FEX_DYNAMICL1CACHE")==nullptr' in engine
 print("BACHATA_DMEM_EXACT_RANGE_PASS")
+
+from test_retail_residency import check as check_retail_residency
+check_retail_residency(root)

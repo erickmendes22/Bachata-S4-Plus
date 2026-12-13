@@ -206,6 +206,8 @@ struct Buffer {u64 id{};u64 Handle()const{return id;}};
 }
 namespace Vulkan {
 struct Scheduler {
+    Scheduler* GetWorkSemaphore(){return this;}
+    void Refresh(){}
     u64 current{1},completed{};u32 barriers{},copies{},fills{},updates{};
     u64 stages{};
     template<class... A>void EndRendering(A&&...){}
@@ -280,6 +282,7 @@ public:
     size_t current_watch_cursor{},wait_cursor{};std::optional<size_t>invalidation_mark;u64 wait_bound{};
     bool PrepareMap(u64,u64,bool);std::optional<u64>Reserve(u64,u64,bool);
     void AdvanceAndWatch();void ReserveWatches(std::vector<Watch>&,size_t);
+    bool pooled_completion{};
     bool WaitPendingOperations(u64,bool);
 };
 @STREAM@

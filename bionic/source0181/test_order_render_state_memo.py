@@ -366,6 +366,7 @@ void Policy() {
 }
 int main(int argc,char**argv) {
     const bool active=argc<2||std::string_view(argv[1])!="desktop";
+    if(argc>1 && active)Common::ElfInfo::Instance().serial=argv[1];
     assert(OrderRenderStateMemoEnabled()==active);
     for(bool deferred:{false,true})ReadOnlyCost(deferred,active);
     if(!active){std::cout<<"ORDER_RENDER_STATE_DESKTOP_PASS\n";return 0;}
@@ -462,6 +463,7 @@ def run(directory: Path, source: Path, code: str, name: str, *, desktop=False, n
     args = shlex.split(os.environ.get("CXX", "c++")) + ["-std=c++23", "-O1", "-g", "-pthread",
         "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable", "-Wno-missing-field-initializers",
         "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I", str(source / "src"), str(path), "-o", str(exe)]
+    args.extend(["-include",str(source/"src/common/bachata_title_ids.h")])
     if not desktop: args.insert(1, "-D__ANDROID__")
     result = subprocess.run(args, capture_output=True, text=True)
     if result.returncode:
@@ -476,6 +478,9 @@ def run(directory: Path, source: Path, code: str, name: str, *, desktop=False, n
         print("ORDER_RENDER_STATE_NEGATIVE_PASS", name, flush=True)
     else:
         if result.returncode: raise RuntimeError(name + " run:\n" + result.stdout + result.stderr)
+        if name=="enabled":
+            for serial in ("CUSA18723","CUSA02299","CUSA00093"):
+                subprocess.run([str(exe),serial],check=True,env=env,timeout=20)
         print(result.stdout, end="", flush=True)
 
 
@@ -508,7 +513,7 @@ def main():
             "partial_transition": ("index >= subresources.size() || !matches_state(subresources[index])", "index >= subresources.size()"),
             "gpu_modified": ("False(image.flags & ImageFlagBits::GpuModified) ||", ""),
             "companion_owner": ("companion.depth_id != target.image_id || companion.depth_uid != image.image_uid", "false"),
-            "other_title": ('return Common::ElfInfo::Instance().GameSerial() == "CUSA00785";', "return true;"),
+            "other_title": ('return serial=="CUSA00785" || BachataCompat::IsRetailPort(serial);', "(void)serial;return true;"),
         }
         for name, (old, new) in negatives.items():
             assert code.count(old) == 1, (name, code.count(old))

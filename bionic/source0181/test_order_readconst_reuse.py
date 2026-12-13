@@ -175,6 +175,8 @@ struct Instance {
 };
 struct SubmitInfo{};
 struct Scheduler {
+    Scheduler* GetWorkSemaphore(){return this;}
+    void Refresh(){}
     u64 current=1,submitted{},completed{},waits{};
     std::vector<std::function<void()>>commands,pending;
     std::function<void(VideoCore::Buffer*,VideoCore::Buffer*,std::span<const vk::BufferCopy>)>validate_copy;
@@ -227,6 +229,7 @@ struct StreamBuffer:Buffer {
     std::pair<u8*,u64>Map(u64,u64,bool allow_wait=true);
     void Commit();std::optional<u64>Reserve(u64,u64,bool);
     void AdvanceAndWatch();void ReserveWatches(std::vector<Watch>&,std::size_t);
+    bool pooled_completion{};
     bool WaitPendingOperations(u64,bool);
 };
 @STREAM@
@@ -250,6 +253,7 @@ struct StagingBufferRef {
     void Invalidate()const noexcept{buffer->Invalidate(offset,size);}
 };
 class StagingBufferPool {
+    bool retail{}, first_fit{};
     struct Block{std::unique_ptr<VideoCore::StreamBuffer>buffer;u64 last_used_frame;};
     struct Ring{std::vector<Block>blocks;size_t current=0;};
     struct LargeBuffer{std::unique_ptr<VideoCore::Buffer>buffer;u64 tick,last_used_frame;bool held;};

@@ -319,3 +319,5 @@ void Liverpool::ProcessCommands() {""")
 #ifdef __ANDROID__
         if (BachataCompat::SpiderMan() || BachataCompat::EldenRing()) RetailHints::State().Frame();
 #endif''')
+    from port_retail_residency import apply as residency
+    residency(src)

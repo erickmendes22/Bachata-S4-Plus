@@ -189,6 +189,8 @@ struct Instance {
 };
 struct SubmitInfo {};
 struct Scheduler {
+    Scheduler* GetWorkSemaphore(){return this;}
+    void Refresh(){}
     u64 current{1}, submitted{}, completed{}, waits{}, flushes{};
     std::vector<std::function<void()>> pending;
     struct SemaphoreFixture {
@@ -274,6 +276,7 @@ struct StreamBuffer:Buffer {
     std::optional<u64>Reserve(u64,u64,bool);
     void AdvanceAndWatch();
     void ReserveWatches(std::vector<Watch>&,std::size_t);
+    bool pooled_completion{};
     bool WaitPendingOperations(u64,bool);
 };
 @STREAM@
@@ -286,6 +289,7 @@ struct StagingBufferRef {
     void Flush()const noexcept{buffer->Flush(offset,size);}
 };
 class StagingBufferPool {
+    bool retail{}, first_fit{};
     struct Block{std::unique_ptr<VideoCore::StreamBuffer>buffer;u64 last_used_frame;};
     struct Ring{std::vector<Block>blocks;size_t current=0;};
     struct LargeBuffer{std::unique_ptr<VideoCore::Buffer>buffer;u64 tick,last_used_frame;bool held;};

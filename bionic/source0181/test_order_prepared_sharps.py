@@ -100,11 +100,14 @@ int main(){
         std::condition_variable cv;
         unsigned entered=0;
         bool release=false;
-        BachataPreparedSharps::Worker pool(4);
+        BachataPreparedSharps::Worker pool(4,[](unsigned i){assert(i<4);});
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         for(unsigned i=0;i<4;++i) {
             while(!pool.TrySubmit([&]{
                 std::unique_lock lock(gate);
+#ifdef __linux__
+                assert(sched_getscheduler(0)==SCHED_IDLE || getpriority(PRIO_PROCESS,0)==19);
+#endif
                 ++entered;cv.notify_all();
                 cv.wait(lock,[&]{return release;});
             })) {

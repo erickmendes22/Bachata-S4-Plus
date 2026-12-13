@@ -22,8 +22,20 @@ struct PipelineCache::RetailPreparation {
     using Variants = std::vector<std::shared_ptr<const Known>>;
     std::unordered_map<VAddr, std::shared_ptr<const Variants>> known;
     size_t variant_count{};
-    BachataPreparedSharps::Worker workers{4};
-    BachataPreparedSharps::Worker scanner{1};
+    const unsigned worker_count=[] {
+        unsigned available=std::thread::hardware_concurrency();
+#ifdef __linux__
+        cpu_set_t allowed{};
+        if(sched_getaffinity(0,sizeof(allowed),&allowed)==0) available=CPU_COUNT(&allowed);
+#endif
+        return std::clamp(available/2,1u,8u);
+    }();
+    BachataPreparedSharps::Worker workers{worker_count,[](unsigned index){
+        Common::SetCurrentThreadName(("bb:DrawPrep"+std::to_string(index)).c_str());
+    }};
+    BachataPreparedSharps::Worker scanner{1,[](unsigned){
+        Common::SetCurrentThreadName("bb:DrawScan");
+    }};
     u64 draws{},hits{},input_reuses{},merged_ranges{};
     u64 attempts{}, accepted{}, rejected{};
 };
@@ -143,7 +155,7 @@ std::shared_ptr<PipelineCache::PreparationBatch> PipelineCache::PrepareRetailSub
     if(!RetailPrepTitle() || EmulatorSettings.IsShaderCollect() || words.size()<32 || words.size()>262144) return {};
     if(!retail_preparation) {
         retail_preparation=std::make_unique<RetailPreparation>();
-        LOG_INFO(Render_Vulkan,"BACHATA_RETAIL_PREPARATION workers=4 scanner=1 safe_backing=true");
+        LOG_INFO(Render_Vulkan,"BACHATA_RETAIL_PREPARATION workers={} scanner=1 safe_backing=true",retail_preparation->worker_count);
     }
     auto batch=std::make_shared<PreparationBatch>();
     batch->words.assign(words.begin(),words.end());

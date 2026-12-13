@@ -27,7 +27,7 @@ inline int64_t Now(clockid_t id) {
 }
 struct Group {
     std::mutex mutex;
-    std::array<Worker,5> workers{};
+    std::array<Worker,7> workers{};
     bool changed{};
     int64_t last{};
     void* session{};
@@ -54,7 +54,7 @@ struct Group {
         if(!manager || !create || !report || !close) return;
         if(changed) {
             changed=false;
-            int32_t tids[5]{};
+            int32_t tids[7]{};
             size_t count=0;
             for(auto& w:workers) if(w.tid) tids[count++]=w.tid;
             if(count>=2) {
@@ -102,7 +102,8 @@ inline void Name(std::string_view name,bool spider,bool elden) {
     if(!spider && !elden) return;
     const int slot=name=="Game:Main" ? 0 : name=="shadPS4:GpuCommandProcessor" ? 1 :
         name=="shadPS4:GpuDraw" ? 2 : name=="shadPS4:GpuRecorder" ? 3 :
-        ((spider && name=="Render Thread") || (elden && name.starts_with("GXRender"))) ? 4 : -1;
+        ((spider && name=="Render Thread") || (elden && name.starts_with("GXRender"))) ? 4 :
+        elden && name=="bb:DrawPrep0" ? 5 : elden && name=="bb:DrawPrep1" ? 6 : -1;
     if(slot<0) return;
     clockid_t clock{};
     if(pthread_getcpuclockid(pthread_self(),&clock)!=0) return;
