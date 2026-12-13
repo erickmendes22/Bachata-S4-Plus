@@ -124,7 +124,7 @@ def main():
         src / "video_core/renderer_vulkan/vk_pipeline_serialization.cpp").read_text()
 
     start = memory.index("        constexpr VAddr ps4_flexible_base")
-    stop = memory.index("#endif", start)
+    stop = memory.index("        const VAddr requested = virtual_addr;", start)
     program = r'''
 #include <array>
 #include <cassert>
