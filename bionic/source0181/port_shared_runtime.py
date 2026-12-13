@@ -64,12 +64,6 @@ def apply(root: Path):
             !std::filesystem::exists(game_specific_modules_path / "libSceRtc.sprx")) {
             Libraries::Rtc::RegisterLib(sym);
         }''')
-    edit("../file_sys/fs.cpp", '    return extension == ".RPK" || extension == ".SMD";',
-         '''    // An index entry must match the entire normalized path, volume,
-    // size and digest. Never recurse on the index or its backing volumes.
-    if (extension == ".DAT" || extension == ".NDX") return false;
-    return path.find('/', 1 + path.find('/', 1)) != std::string_view::npos ||
-           extension == ".RPK" || extension == ".SMD" || extension == ".DBG";''')
 
 
 HELPERS = r"""

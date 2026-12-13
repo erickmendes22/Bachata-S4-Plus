@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <cassert>
+#include <iostream>
+#include <mutex>
+#include "core/file_sys/driveclub_viewport_quality.h"
+namespace Common::FS {enum class FileAccessMode {Read, Create};}
+namespace BachataSaf {
+std::string_view loose{};
+bool StatPath(std::string_view path){return path==loose;}
+}
+namespace Core::FileSys {
+using Mode=Common::FS::FileAccessMode;
+struct Backend {
+    bool Exists(std::string_view) const {return false;}
+    bool IsDirectory(std::string_view) const {return false;}
+    std::unique_ptr<IFile> Open(std::string_view,Mode){assert(false);return {};}
+};
+struct MntPoints {
+    Backend storage;
+    std::array<Backend*,1> backends{&storage};
+    bool read_only{true};
+    std::mutex m_mutex;
+    std::shared_ptr<const std::vector<u8>> driveclub_quality_pack;
+    std::optional<std::string_view> SanitizeGuestPath(std::string_view p){return p;}
+    MntPoints* GetMount(std::string_view){return this;}
+    auto RelativeToMount(std::string_view p,const MntPoints&){return p.substr(6);}
+    auto OpenSafGuestFile(std::string_view p)->std::unique_ptr<IFile>{
+        if(!BachataSaf::StatPath(p))return {};
+        return std::make_unique<DriveclubArchive::Entry>(std::make_shared<const std::vector<u8>>(42));
+    }
+    std::unique_ptr<IFile> Open(std::string_view,Mode=Mode::Read);
+    bool Exists(std::string_view);
+};
+#define SHADPS4_ENABLE_FEX_GUEST_CPU 1
+@EXISTS@
+@OPEN@
+#undef SHADPS4_ENABLE_FEX_GUEST_CPU
+void TestMount(){
+    MntPoints mount;
+    for(auto path:{"/app0/game.dat","/app0/global.rpk","/app0/stm/gamestate/gamestate.smd",
+                   "/app0/stm/gamestate/gamestate.dbg","/app0/data/control_configs/controlconfigs.xml",
+                   "/app0/game.ndx","/app0/game000.dat","/hostapp/stm/mission/race/race.smd"}){
+        assert(!mount.Exists(path) && !mount.Open(path));
+        BachataSaf::loose=path;
+        assert(mount.Exists(path) && mount.Open(path)->Size()==42);
+        assert(!mount.Open(path,Mode::Create));
+        BachataSaf::loose={};
+    }
+    unsigned n=0;
+    for(std::string path;std::getline(std::cin,path);++n){
+        assert(!mount.Exists(path) && !mount.Open(path));
+    }
+    std::cout<<"DRIVECLUB loose misses replayed="<<n<<std::endl;
+    mount.driveclub_quality_pack=std::make_shared<const std::vector<u8>>(73);
+    assert(mount.Exists("/app0/global.rpk") && mount.Open("/hostapp/GLOBAL.RPK")->Size()==73);
+    assert(!mount.Exists("/app0/data/global.rpk") && !mount.Open("/app0/data/global.rpk"));
+}
+}

@@ -6,12 +6,15 @@ import tempfile
 from test_pending_poll import function
 
 
-def verify(src: Path) -> None:
+def verify(src: Path, misses=()) -> None:
     mount = (src / "core/file_sys/fs.cpp").read_text()
-    policy = function(mount, "static bool UsesDriveclubArchive(std::string_view path) {")
+    exists = function(mount, "bool MntPoints::Exists(")
     opened = function(mount, "std::unique_ptr<IFile> MntPoints::Open(std::string_view guest_path,\n")
-    assert opened.index("OpenSafGuestFile") < opened.index("OpenDriveclubPack")
-    assert "!writable && UsesDriveclubArchive" in opened
+    fixture = Path(__file__).with_name('driveclub_mount.cpp.in').read_text()
+    fixture = fixture.replace('@EXISTS@', exists).replace('@OPEN@', opened)
+    assert "OpenDriveclubPack" not in opened + exists
+    assert "OpenSafGuestFile" in opened and "BachataSaf::StatPath" in exists
+    assert "OpenDriveclubPack" in function(mount, "bool MntPoints::ApplyDriveclubQualityPatch(")
     rwlock = (src / "core/libraries/kernel/threads/rwlock.cpp").read_text()
     assert "driveclub_locks.Unlock(rwlock)" in function(rwlock, "int PS4_SYSV_ABI posix_pthread_rwlock_unlock(")
     draw = (src / "video_core/amdgpu/liverpool.cpp").read_text()
@@ -35,9 +38,9 @@ def verify(src: Path) -> None:
         binary = directory / "port-regressions"
         subprocess.run(["c++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-pthread",
                         "-I", path, "-I", str(src), "-x", "c++", "-", "-o", str(binary), "-lcrypto"],
-                       input=PROGRAM.replace("@POLICY@", policy).replace("@RETIREMENT@", retirement).replace("@UNLOCK@", unlock),
+                       input=(fixture+PROGRAM).replace("@RETIREMENT@", retirement).replace("@UNLOCK@", unlock),
                        text=True, check=True)
-        subprocess.run([str(binary)], check=True, timeout=10)
+        subprocess.run([str(binary)], input="\n".join(misses), text=True, check=True, timeout=10)
     print("BACHATA_DATX_RWLOCK_AND_GPU_RETIREMENT_PASS")
 
 
@@ -78,25 +81,7 @@ void Put(std::vector<u8>& bytes, size_t at, u64 value, size_t length = 4) {
     for (size_t i = 0; i < length; ++i) bytes[at + i] = value >> (i * 8);
 }
 
-namespace Core::FileSys {
-namespace BachataCompat { bool IsDriveclub(bool value) { return value; } }
-namespace Common {
-struct ElfInfo {
-    static ElfInfo& Instance() { static ElfInfo info; return info; }
-    bool enabled = true;
-    bool GameSerial() { return enabled; }
-};
-}
-@POLICY@
-}
 void TestArchive() {
-    using Core::FileSys::UsesDriveclubArchive;
-    assert(UsesDriveclubArchive("/app0/stm/gamestate/gamestate.smd"));
-    assert(!UsesDriveclubArchive("/app0/game.ndx"));
-    assert(!UsesDriveclubArchive("/app0/game012.dat"));
-    assert(!UsesDriveclubArchive("/savedata0/state.smd"));
-    Core::FileSys::Common::ElfInfo::Instance().enabled = false;
-    assert(!UsesDriveclubArchive("/app0/stm/gamestate/gamestate.smd"));
     const std::vector<u8> expected{'A', 'A', 'A', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q',
                                     'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 0, 0, 0};
     const std::array<u8, 16> checksum{0xf0, 0xf0, 0x8f, 0x9b, 0x28, 0x92, 0xc4, 0x80, 0x7c, 0x51, 0x87, 0x8b, 0x7a, 0x2f, 0x3c, 0x5a};
@@ -272,7 +257,7 @@ void TestRetirement() {
     assert(!submission_lock);
 }
 
-int main() { TestArchive(); TestRwlocks(); TestRetirement(); }
+int main() { Core::FileSys::TestMount(); TestArchive(); TestRwlocks(); TestRetirement(); }
 '''
 
 

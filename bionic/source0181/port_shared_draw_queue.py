@@ -113,3 +113,23 @@ void Liverpool::WaitDrawTicket(u64 target, bool capacity) {
     replace(cpp, '    lk.unlock();draw_cv.notify_one();',
             '''    if (retail_publication) CommitDraw();
     else { lk.unlock();draw_cv.notify_one(); }''', 2)
+
+    # The Port's 16 MiB byte ring can still hold 952 packets at submission end
+    # in the Elden capture. FEX uses typed slots, allocated only for active pipes.
+    replace(header, '    std::array<DrawPacket,DrawQueueCapacity> draw_ring{};',
+            '''    std::vector<DrawPacket> draw_ring;
+    u32 draw_mask{DrawQueueCapacity-1};''')
+    anchor='    retail_publication=BachataCompat::IsRetailPort(Common::ElfInfo::Instance().GameSerial());'
+    replace(cpp,anchor,anchor+'''
+    const auto& title=Common::ElfInfo::Instance().GameSerial();
+    constexpr u32 large_capacity=1024;
+    static_assert(std::has_single_bit(large_capacity) && std::has_single_bit(DrawQueueCapacity));
+    const u32 slots=BachataCompat::IsEldenRing(title) || BachataCompat::IsSpiderMan(title)
+        ? large_capacity : DrawQueueCapacity;
+    draw_ring=std::vector<DrawPacket>(slots);
+    draw_mask=slots-1;''')
+    replace(cpp,'draw_tail%DrawQueueCapacity','draw_tail & draw_mask',2)
+    replace(cpp,'draw_head%DrawQueueCapacity','draw_head & draw_mask',2)
+    replace(cpp,'if (draw_head>=DrawQueueCapacity) WaitDrawTicket(draw_head-DrawQueueCapacity+1,true);',
+            'if (draw_head>draw_mask) WaitDrawTicket(draw_head-draw_mask,true);',2)
+    replace(cpp,'draw_head-draw_tail<DrawQueueCapacity','draw_head-draw_tail<=draw_mask')

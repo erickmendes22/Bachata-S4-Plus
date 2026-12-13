@@ -77,7 +77,13 @@ public:
     u64 driveclub_mount_generation{};
     std::mutex m_mutex;
     bool ApplyDriveclubQualityPatch(std::string_view name, std::string& error);
+    bool loose{true};
+    std::unique_ptr<IFile> OpenDriveclubPack(std::string_view path) {
+        assert(!loose && DriveclubArchive::IsGlobalPackPath(path));
+        return std::make_unique<DriveclubArchive::Entry>(base);
+    }
     std::unique_ptr<IFile> Open(std::string_view path) {
+        if (!loose && !driveclub_quality_pack) return {};
         assert(DriveclubArchive::IsGlobalPackPath(path));
         return std::make_unique<DriveclubArchive::Entry>(
             driveclub_quality_pack ? driveclub_quality_pack : base);
@@ -100,6 +106,7 @@ int main(int argc, char** argv) {
     auto before = mount.Open("/app0/global.rpk");
     const std::string_view names[]{"distant_casters", "mirror_lod", "distant_filter", "local_spots"};
     const unsigned mask = std::stoi(argv[2]);
+    mount.loose = (mask & 1) != 0;
     std::string error;
     for (unsigned bit = 0; bit < 4; ++bit) {
         if (!(mask & (1 << bit))) continue;
@@ -115,6 +122,11 @@ int main(int argc, char** argv) {
     assert(ReadExactly(*before, unchanged) && unchanged == original);
     assert(!mount.ApplyDriveclubQualityPatch("personal_path", error));
     auto after = mount.Open("/hostapp/GLOBAL.RPK");
+    if (!mount.loose && !mount.driveclub_quality_mask) {
+        assert(!after); // Rejected patches cannot publish a loose override.
+        after = mount.OpenDriveclubPack("/app0/global.rpk");
+    }
+    assert(after);
     std::vector<u8> changed(after->Size());
     assert(ReadExactly(*after, changed) && changed.size() == original.size());
     std::cout << unsigned(mount.driveclub_quality_mask) << '\n';

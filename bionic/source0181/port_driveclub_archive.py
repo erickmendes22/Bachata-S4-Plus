@@ -55,34 +55,9 @@ class MntPoints {""")
 
     edit("core/file_sys/fs.cpp", "bool MntPoints::Exists(std::string_view guest_path) {", METHODS +
          "\nbool MntPoints::Exists(std::string_view guest_path) {")
-    edit("core/file_sys/fs.cpp", """    return BachataSaf::StatPath(*corrected);
-#else
-    return false;
-#endif
-}""", """    if (BachataSaf::StatPath(*corrected)) return true;
-#endif
-    return UsesDriveclubArchive(*corrected) && Open(*corrected) != nullptr;
-}""")
-    edit("core/file_sys/fs.cpp", """        return OpenSafGuestFile(*corrected);
-    }
-#endif
-    return nullptr;
-}""", """        if (!UsesDriveclubArchive(*corrected)) return OpenSafGuestFile(*corrected);
-        if (auto file = OpenSafGuestFile(*corrected)) return file;
-    }
-#endif
-    return !writable && UsesDriveclubArchive(*corrected) ? OpenDriveclubPack(*corrected) : nullptr;
-}""")
 
 
 METHODS = r'''
-static bool UsesDriveclubArchive(std::string_view path) {
-    if (!BachataCompat::IsDriveclub(Common::ElfInfo::Instance().GameSerial())) return false;
-    if (!path.starts_with("/app0/") && !path.starts_with("/hostapp/")) return false;
-    const auto extension = DriveclubArchive::CanonicalName(path.substr(path.size() - 4));
-    return extension == ".RPK" || extension == ".SMD";
-}
-
 // These mounts describe an immutable game library during a session. Open
 // handles retain their extracted entry after the underlying mount is replaced.
 void MntPoints::ResetDriveclubArchive() {

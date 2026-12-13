@@ -28,6 +28,14 @@ def apply(root: Path) -> None:
     driveclub_quality_pack.reset();
     driveclub_quality_mask = 0;
     ++driveclub_mount_generation;""")
+    edit("core/file_sys/fs.cpp", """    return BachataSaf::StatPath(*corrected);
+#else
+    return false;
+#endif""", """    if (BachataSaf::StatPath(*corrected)) return true;
+#endif
+    if (!DriveclubArchive::IsGlobalPackPath(*corrected)) return false;
+    std::scoped_lock lock{m_mutex};
+    return driveclub_quality_pack != nullptr;""")
     edit("core/file_sys/fs.cpp", "bool MntPoints::Exists(std::string_view guest_path) {",
          MOUNT_METHOD + "\nbool MntPoints::Exists(std::string_view guest_path) {")
     edit("core/file_sys/fs.cpp", """    const bool writable = mode != Common::FS::FileAccessMode::Read;
@@ -114,7 +122,10 @@ bool MntPoints::ApplyDriveclubQualityPatch(std::string_view preset, std::string&
         generation = driveclub_mount_generation;
     }
 
+    // runtime_file.c leaves DATX lookup to the guest. Only patch preparation
+    // may extract this entry privately when no loose override exists.
     auto file = Open("/app0/global.rpk");
+    if (!file) file = OpenDriveclubPack("/app0/global.rpk");
     if (!file || !file->Size() || file->Size() > MaxPackSize) {
         error = "global.rpk missing or outside supported size";
         return false;

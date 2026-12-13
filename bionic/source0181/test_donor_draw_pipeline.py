@@ -375,6 +375,114 @@ int main(){
         cp.QueueDirectDraw("draw:{}",nullptr,false,0);cp.DrainDrawQueue();
         assert(cp.draw_worker.joinable() && renderer.observations.size()==1);
     }
+    // Elden 20261211-163731: average packets left at submission, per log window.
+    // Hold the consumer to force the reported backlog, then verify every snapshot.
+    {
+        Common::ElfInfo::Instance().serial="CUSA18723";
+        Vulkan::Rasterizer renderer;Liverpool cp{renderer};
+        unsigned pressure=0, windows=0;
+        for(unsigned n:{12,10,10,11,11,11,16,171,335,880,879,863,952,598,462,540,301,198,176,192,167,114,176,180,211,264,237,296,363,342,388,343,306,240,201,197,204,192,211,197,206,235,157,161,202,172,155,1025,2049}){
+            renderer.entered=false;renderer.hold=true;
+            renderer.observations.clear();
+            for(unsigned i=0;i<n;++i){
+                if(i && i==cp.draw_ring.size()){
+                    while(!renderer.entered.load())std::this_thread::yield();
+                    ++pressure;
+                    renderer.hold=false;
+                }
+                cp.regs.reg_array[0]=i;cp.MarkDrawWords(0,1);
+                renderer.live_words[0]=i+9;
+                cp.QueueDirectDraw("backlog",nullptr,false,0);
+            }
+            renderer.hold=false;
+            cp.DrainDrawQueue();
+            assert(renderer.observations.size()==n);
+            for(unsigned i=0;i<n;++i){
+                auto& obs=renderer.observations[i];
+                assert(obs.reg==i && obs.word==i+9);
+            }
+            if(++windows==47)std::cerr<<"Elden 47 windows over capacity="<<pressure<<std::endl;
+        }
+        assert(windows==49 && pressure==2);
+    }
+    // Spider-Man 20261211-140240. Ten synthetic frames per window preserve
+    // one-decimal averages. Interleave direct compute uniformly, not as a trace.
+    {
+        Common::ElfInfo::Instance().serial="CUSA02299";
+        Vulkan::Rasterizer renderer;Liverpool cp{renderer};
+        struct Row{unsigned draws,dispatches;};
+        constexpr Row rows[]={{297,283},
+            {320,350},
+            {320,350},
+            {320,350},
+            {1111,377},
+            {1496,363},
+            {4846,727},
+            {6857,556},
+            {15381,622},
+            {16245,647},
+            {15890,618},
+            {21092,674},
+            {26385,490},
+            {25322,625},
+            {19410,697},
+            {9968,751},
+            {28192,819},
+            {21361,788},
+            {17368,681},
+            {18426,631},
+            {18708,679},
+            {24588,819},
+            {10632,901},
+            {12087,1037},
+            {11485,784},
+            {4566,768},
+            {23447,1174},
+            {15068,932},
+            {6699,863},
+            {10916,739},
+            {8625,788},
+            {6522,867},
+            {8107,894},
+            {17907,893},
+            {30641,1150},
+            {26047,998},
+            {12290,716},
+            {4503,779},
+            {4667,731},
+            {7118,698},
+            {10074,763},
+            {20857,913},
+            {18317,881},
+            {16748,790},
+            {18075,875},
+            {2802,730}};
+        static_assert(std::size(rows)==46);
+        unsigned graphics=0,compute=0;
+        for(auto [d,c]:rows){
+            for(unsigned f=0;f<10;++f){
+                renderer.observations.clear();
+                const auto a=d*(f+1)/10-d*f/10, b=c*(f+1)/10-c*f/10;
+                for(unsigned i=0;i<a+b;++i){
+                    cp.regs.reg_array[0]=i;cp.MarkDrawWords(0,1);
+                    if((i+1)*b/(a+b)!=i*b/(a+b)){
+                        cp.cs_live.value=i+1;
+                        cp.QueueDispatchDirect();++compute;
+                    }else{
+                        cp.QueueDirectDraw("workload",nullptr,false,0);++graphics;
+                    }
+                }
+                cp.DrainDrawQueue();
+                assert(renderer.observations.size()==a+b);
+                for(unsigned i=0;i<a+b;++i){
+                    const auto& obs=renderer.observations[i];
+                    assert(obs.reg==i);
+                    assert(obs.dispatch==((i+1)*b/(a+b)!=i*b/(a+b)?i+1:0));
+                }
+            }
+        }
+        std::cout<<"Spider 460 frames draws="<<graphics<<" dispatches="<<compute<<std::endl;
+    }
     for(const auto* serial:{"CUSA02299","CUSA18723","CUSA00093"}) {
         Common::ElfInfo::Instance().serial=serial;
         setenv("BB_DRAW_PIPE","1",1);
